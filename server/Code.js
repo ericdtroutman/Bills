@@ -735,6 +735,16 @@ function syncBank_(how) {
     var newCharges = [], newImported = [], pending = [], newChecking = [], checkPending = [];
     var cardPays = {};                                       // newest card payment seen on each card's own feed (page offers "mark paid")
     var isCardPay = function (t) { return /payment|paymt|pymnt|pymt|\bpmt\b|autopay|auto pay|thank you|online transfer|ach credit/i.test((t.description || '') + ' ' + (t.payee || '')); };
+    // a credit for exactly what Eric cleared on that card (3 days before to 15 days after clearing) is the payment,
+    // whatever the bank calls it (Target's feed sent the Nov 28, 2026 $192.83 payment with no payment words)
+    var cleared = {};
+    try { cleared = JSON.parse(getSetting_('cardCleared') || '{}') || {}; } catch (e) { cleared = {}; }
+    var paysCleared = function (cardId, credit, date) {
+      var c = cleared[cardId];
+      if (!c || !c.on || !(+c.amount > 0) || Math.abs(credit - +c.amount) > 0.005) return false;
+      var gap = (new Date(date) - new Date(c.on)) / 864e5;
+      return gap >= -3 && gap <= 15;
+    };
     var oldPending = {};
     readTable_('Pending').forEach(function (r) { oldPending[r.bankId] = r; });
     (data.accounts || []).forEach(function (a) {
@@ -771,8 +781,8 @@ function syncBank_(how) {
         if (t.pending) {                                    // shown separately until it posts
           var pAmt = Math.round(-parseFloat(t.amount) * 100) / 100;
           if (!pAmt) return;
-          if (pAmt < 0 && isCardPay(t)) return;             // a payment still pending isn't a refund
           var pMs = ((t.transacted_at || t.posted) || 0) * 1000;
+          if (pAmt < 0 && (isCardPay(t) || paysCleared(cardId, -pAmt, Utilities.formatDate(new Date(pMs || Date.now()), tz, 'yyyy-MM-dd')))) return;   // a payment still pending isn't a refund
           var old = oldPending[tkey];
           if (old) old.stillPending = true;
           pending.push({ id: 'pd|' + tkey, cardId: cardId, item: tidyName_(t.payee || t.description || ''), amount: pAmt,
@@ -790,7 +800,7 @@ function syncBank_(how) {
         newImported.push({ id: tkey, date: date, amount: amount, cardId: cardId });
         // paying the card off: look at both the description and the payee (Target's feed names the payee "Target"
         // and words the payment differently, so a $109.45 payment came in as a refund on Oct 26)
-        if (amount < 0 && isCardPay(t)) {
+        if (amount < 0 && (isCardPay(t) || paysCleared(cardId, -amount, date))) {
           var cp = cardPays[cardId];
           if (!cp || date > cp.date) cardPays[cardId] = { date: date, amount: -amount };
           return;

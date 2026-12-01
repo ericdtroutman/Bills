@@ -116,6 +116,26 @@ ok('failed write: every row that should stay is still there', keepIds.every(x =>
 n = n.fresh(); n.run('monthlyBackup'); ok('…and the next run finishes the job', !n.ss.dump().JointKinds.some(r => r[0] === 'jb|old|9'));
 // 14. after the tidy the app still opens the same both ways
 n = n.fresh(); n.run('dailyBankSync'); ok('check still passes after the tidy', /^yes:/.test(n.props.READ_OK), rc());
+// 15. a payment worded like a store (Target's feed, Nov 28, 2026): a credit for exactly what was cleared is the payment, not a return
+{
+  const cardId = sheet(n, 'Cards').data[1][0];
+  const setS = (k, v) => { const sh = sheet(n, 'Settings'); const r = sh.data.find(x => x[0] === k); if (r) r[1] = v; else sh.data.push([k, v]); };
+  setS('cardCleared', JSON.stringify({ [cardId]: { on: day(2), amount: 192.83 } }));
+  SF.accounts[0].transactions.push({ id: 't9', posted: sec(1), amount: '192.83', description: 'TARGET', payee: 'Target', pending: false },
+    { id: 't10', posted: sec(1), amount: '13.43', description: 'TARGET', payee: 'Target', pending: false },
+    { id: 't11', posted: sec(0), amount: '192.83', description: 'TARGET', payee: 'Target', pending: true });
+  n = n.fresh(); n.run('dailyBankSync'); const d15 = n.ss.dump();
+  const cp15 = JSON.parse((d15.Settings.find(r => r[0] === 'cardPays') || [])[1] || '{}');
+  ok('cleared-amount credit is not a charge', !d15.Charges.some(r => +r[3] === -192.83), d15.Charges.filter(r => +r[3] < 0));
+  ok('…it is the card payment', cp15[cardId] && cp15[cardId].amount === 192.83 && cp15[cardId].date === day(1), cp15);
+  ok('…a pending one is not a pending refund', !d15.Pending.some(r => +r[4] === -192.83 || +r[3] === -192.83), d15.Pending);
+  ok('a credit for a different amount is still a return', d15.Charges.some(r => +r[3] === -13.43));
+  setS('cardCleared', JSON.stringify({ [cardId]: { on: day(40), amount: 50 } }));
+  SF.accounts[0].transactions.push({ id: 't12', posted: sec(1), amount: '50.00', description: 'TARGET', payee: 'Target', pending: false });
+  n = n.fresh(); n.run('dailyBankSync');
+  ok('same amount long after clearing stays a return', n.ss.dump().Charges.some(r => +r[3] === -50));
+  SF.accounts[0].transactions.splice(3);
+}
 console.log(`${pass} passed, ${fail} failed · trips to the Sheet to open: ${tripsOld} before, ${tripsNew} now`);
 if (n.log.length || o.log.length) console.log('script console:', [...new Set(n.log.concat(o.log))].slice(0, 6));
 process.exit(fail ? 1 : 0);
