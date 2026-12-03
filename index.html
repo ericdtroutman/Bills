@@ -545,6 +545,7 @@
       <button data-act="nav" data-v="joint">Joint</button>
       <button data-act="nav" data-v="bills">Monthly Bills</button>
       <button data-act="nav" data-v="money">My Money</button>
+      <button data-act="nav" data-v="extra">Extra check</button>
       <button data-act="nav" data-v="savings">Savings</button>
       <!-- Long range is hidden for now (SHOW_LONG_RANGE below). Its code and saved numbers are kept. -->
       <button data-act="nav" data-v="christmas">Christmas</button>
@@ -2143,15 +2144,51 @@ function payPlan() {
   return plan;
 }
 function planFor(date) { return payPlan().filter(function (p) { return Math.abs(dayGap(p.date, date)) <= 3; })[0] || null; }
-function extraCheck() {
+/* ---- What the extra check sends to the joint (Extra check tab, Dec 3, 2026, Eric: "the ability to add whatever i want for
+   what we still need to transfer along with the math breakdown of what it is total and what each owe"). Always half each.
+   Kept in the extraList setting as [{id, name, amount}]. Until Eric changes it, the list is the old fixed one: Food, Disney
+   and Extra (15th amounts from Monthly Bills) + $700 Christmas, so the math is exactly what it was before the tab. */
+function extraDefault() {
   var find = function (n) { var b = (S.Bills || []).filter(function (x) { return x.payOn === '15th' && new RegExp('^' + n + '$', 'i').test(x.name); })[0] ||
     (S.Bills || []).filter(function (x) { return new RegExp('^' + n + '$', 'i').test(x.name); })[0]; return b ? +b.us : 0; };
-  var parts = [['groceries', find('Food')], ['Disney', find('Disney')], ['Christmas for the kids', EXTRA_CHRISTMAS], ['spending', find('Extra')]];
-  var total = sum(parts, function (x) { return x[1]; });
-  return { parts: parts, total: total, mine: r2(total / 2) };
+  return [{ id: 'xl_food', name: 'Groceries', amount: find('Food') }, { id: 'xl_disney', name: 'Disney', amount: find('Disney') },
+          { id: 'xl_xmas', name: 'Christmas for the kids', amount: EXTRA_CHRISTMAS }, { id: 'xl_extra', name: 'Spending money', amount: find('Extra') }];
 }
-function extraLine() { var x = extraCheck(); return 'Extra paycheck: ' + money(x.mine) + ' to the joint, half of ' + x.parts.map(function (p) { return p[0] + ' ' + money(p[1]); }).join(' + ') + '; no bills this time'; }
+function extraList() {
+  var raw = setting('extraList', null), v = null;
+  if (raw !== null && raw !== undefined && String(raw).trim() !== '') { try { v = JSON.parse(raw); } catch (e) { v = null; } }
+  if (!Array.isArray(v)) return extraDefault();
+  return v.filter(function (l) { return l && l.id; }).map(function (l) { return { id: String(l.id), name: String(l.name || ''), amount: r2(+l.amount || 0) }; });
+}
+function saveExtraList(list) { setSetting('extraList', JSON.stringify(list.map(function (l) { return { id: l.id, name: l.name, amount: r2(+l.amount || 0) }; }))); }
+function extraCheck() {
+  var list = extraList(), total = r2(sum(list, function (l) { return l.amount; })), mine = r2(total / 2);
+  return { list: list, parts: list.map(function (l) { return [l.name, l.amount]; }), total: total, mine: mine, hers: r2(total - mine) };
+}
+function extraLine() { var x = extraCheck(); return 'Extra check: ' + money(x.mine) + ' to the joint, your half of the ' + money(x.total) + ' on the Extra check tab; no bills this time'; }
 function nextExtraPay() { var t = today(); return payPlan().filter(function (p) { return p.extra && p.date >= addDays(t, -3); })[0] || null; }
+/* the coming extra checks (the next one first), for the Extra check tab */
+function extraAhead(n) { var t = today(); return payPlan().filter(function (p) { return p.extra && p.date >= addDays(t, -3); }).slice(0, n || 3); }
+/* picking a check as the extra one un-picks any other pick within 4 weeks of it (two picks that close would push a whole
+   bill date back two weeks; on Dec 3, 2026 picking Dec 4 would otherwise have left Dec 18 picked too) */
+function pickExtra(d) {
+  var list = extraPicked(), i = list.indexOf(d), dropped = [];
+  if (i >= 0) list.splice(i, 1);
+  else {
+    list = list.filter(function (x) { if (Math.abs(dayGap(x, d)) <= 28) { dropped.push(x); return false; } return true; });
+    list.push(d);
+  }
+  setSetting('extraPicked', list.sort().join(','));
+  return { on: i < 0, dropped: dropped };
+}
+function savePaydays(text) {
+  var bad = [], days = [];
+  String(text || '').split(/[\n,]+/).forEach(function (t) { if (!t.trim()) return; var d = parseDay(t); if (d) days.push(d); else bad.push(t.trim()); });
+  if (bad.length || !days.length) return { error: bad.length ? 'I can’t read: ' + esc(bad.slice(0, 3).join(', ')) : 'Add at least one date' };
+  days.sort();
+  setSetting('paydays', days.join(','));
+  return { days: days };
+}
 
 /* Where a line of your checking counts: 'cur' (one pay period), 'next' (held for the next one), or during the
    overlap 'old' (the pay period you're wrapping up) and 'new' (the one your newest paycheck started). */
@@ -2629,7 +2666,6 @@ function viewMoney(m) {
         '<div class="ptitle">Held for next pay period</div></div><div class="big num">' + money(-mm.P.next.total) + '</div></div>' +
         '<div class="rows">' + nl.map(moneyLine).join('') + '</div></section>';
     }
-    var nx = nextExtraPay(); if (nx) h += '<p class="sub" style="margin-top:12px"><b>Next extra paycheck: ' + shortDate(nx.date) + (nx.date.slice(0, 4) !== today().slice(0, 4) ? ', ' + nx.date.slice(0, 4) : '') + '.</b> Instead of ' + money(mm.billsAmt) + ' for bills, you send ' + money(extraCheck().mine) + ' to the joint (half of groceries, Disney, Christmas for the kids and spending). The rest stays yours.</p>';
     h += '<p class="sub" style="margin-top:12px">When your next paycheck comes in, this page splits into two: what’s left from this pay period (for savings) and the new one. Wrap up the old one whenever you get to it.</p>';
   }
 
@@ -2646,8 +2682,6 @@ function viewMoney(m) {
   if (mmShowDeposits) h += '<section class="panel fudget"><div class="rows">' + (other.length ? other.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); }).map(function (r) {
     return moneyLine({ name: xferName(r) || r.name, date: r.date, amount: r.amount, sub: (xferName(r) ? esc(r.name) + ' · ' : '') + (r.manual ? 'Typed in · matched, waiting for your answer' : 'M&amp;T checking') + (r.pairId ? ' · matched pair' : ''), ck: r, mm: mm, del: r.manual ? r.id : '' });
   }).join('') : '<div class="empty">Nothing here.</div>') + '</div></section>';
-
-  h += '<div class="pfoot" style="padding:8px 0 0"><button class="link" data-act="paycal">Paycheck calendar</button></div>';
 
   var P = (S.Periods || []).slice().sort(function (a, b) { return String(b.endDate).localeCompare(String(a.endDate)); });
   if (P.length) {
@@ -2804,41 +2838,52 @@ function parseDay(t) {
   if ((m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/))) return (m[3].length === 2 ? '20' + m[3] : m[3]) + '-' + ('0' + m[1]).slice(-2) + '-' + ('0' + m[2]).slice(-2);
   return null;
 }
-function payCalBox() {
-  var from = addDays(today(), -3);
-  var plan = payPlan().filter(function (p) { return p.date >= from; }).slice(0, 14);
-  var rows = plan.map(function (p) {
-    var what = p.extra ? '<b>Extra check</b>' + (p.picked ? ' (you picked it)' : '') : 'Pays the ' + shortDate(p.bill) + ' bills';
-    var btn = p.extra && !p.picked ? '' : (p.picked ? '<button class="btn small primary" data-pick="' + p.date + '">✓ Extra</button>' : '<button class="link" data-pick="' + p.date + '">Make extra</button>');
-    return '<div class="fline" style="grid-template-columns:1fr auto;padding-left:0;padding-right:0"><div><b>' + shortDate(p.date) + (p.date.slice(0, 4) !== today().slice(0, 4) ? ', ' + p.date.slice(0, 4) : '') + '</b><div class="sub2">' + what + '</div></div><div>' + btn + '</div></div>';
+/* ======================================================================= Extra check tab (Dec 3, 2026, Eric)
+   The paycheck calendar, which check is the extra one, when the next one comes, and the list of what still needs to go
+   to the joint on it (typed in, any lines, always half each). Moved off My Money, which only keeps the math. */
+function viewExtra() {
+  var x = extraCheck(), ahead = extraAhead(3), nx = ahead[0] || null, t = today();
+  var yr = function (d) { return d.slice(0, 4) !== t.slice(0, 4) ? ', ' + d.slice(0, 4) : ''; };
+  var why = function (p) { return p.picked ? 'You picked it' : 'The next bill date is 15+ days away'; };
+  var h = '<h1>Extra check</h1><p class="sub">Twice a year a paycheck isn’t needed for bills. On that check you each send half of what’s listed here to the joint, and the rest of the check is yours.</p>';
+  h += '<div class="tiles"><div class="tile hero"><div class="lbl">Next extra check</div><div class="val">' + (nx ? shortDate(nx.date) + yr(nx.date) : 'None ahead') + '</div>' +
+    (nx ? '<div class="hint">' + esc(why(nx)) + (dayGap(t, nx.date) > 0 ? ' · in ' + dayGap(t, nx.date) + ' day' + (dayGap(t, nx.date) === 1 ? '' : 's') : '') + '</div>' : '') + '</div>' +
+    tile('Total to the joint', x.total, { hint: x.list.length + ' line' + (x.list.length === 1 ? '' : 's') + ' below' }) +
+    tile('You send', x.mine, { hint: 'Half' }) + tile('Arianna sends', x.hers, { hint: 'Half' }) + '</div>';
+
+  // what still needs to go to the joint
+  h += '<section class="panel" style="--c:#4C6EF5;margin-top:16px"><div class="phead"><div class="grow"><div class="eyebrow">' + (nx ? 'On the ' + shortDate(nx.date) + ' check' : 'On the extra check') + '</div>' +
+    '<div class="ptitle">What still needs to go to the joint</div></div><div class="big num">' + money(x.total) + '</div></div>';
+  h += '<div class="rows">' + (x.list.length ? x.list.map(function (l) {
+    return '<div class="row g-two">' + textCell('ExtraList', l.id, 'name', l.name) + amtCell('ExtraList', l.id, 'amount', l.amount) +
+      '<button class="x" data-act="xldel" data-id="' + esc(l.id) + '" title="Remove">×</button></div>';
+  }).join('') : '<div class="empty">Nothing listed. Add what still needs to go to the joint.</div>') + '</div>';
+  h += '<form class="addrow" data-form="xladd"><input class="f-item" name="item" placeholder="Add a line, e.g. Groceries" id="add-xl" autocomplete="off">' +
+    '<input class="f-amt num" name="amount" placeholder="0.00" inputmode="decimal" autocomplete="off"><button class="btn primary">Add</button></form>';
+  h += '<div class="fline top"><div><b>Total</b></div><div class="num">' + money(x.total) + '</div></div>' +
+    '<div class="fline"><div>You send (half)</div><div class="num">' + money(x.mine) + '</div></div>' +
+    '<div class="fline"><div>Arianna sends (half)</div><div class="num">' + money(x.hers) + '</div></div>';
+  h += '<div class="pfoot"><span class="sub2">My Money sets your half aside from the extra check instead of bills. Groceries and spending money on the Joint page still come from Monthly Bills (15th).</span>' +
+    (setting('extraList', '') ? '<button class="link" data-act="xlreset">Start over from Monthly Bills</button>' : '<span></span>') + '</div></section>';
+
+  // calendar
+  var plan = payPlan().filter(function (p) { return p.date >= addDays(t, -3); }).slice(0, 14);
+  h += '<section class="panel" style="--c:#868E96;margin-top:16px"><div class="phead"><div class="grow"><div class="eyebrow">Paycheck calendar</div>' +
+    '<div class="ptitle">Which check pays which bills</div></div></div>' +
+    '<p class="sub2" style="padding:0 20px">Each check pays the next bill date (the 1st or 15th). When the next bill date is 15 or more days away, that check is the extra one on its own. You can also pick one; picking a check un-picks any other pick within 4 weeks.</p><div class="rows">';
+  h += plan.map(function (p) {
+    var late = p.bill ? dayGap(p.bill, p.date) : 0;
+    var what = p.extra ? '<b>Extra check</b> · ' + esc(why(p)) : 'Pays the ' + shortDate(p.bill) + ' bills' + (late > 0 ? ' (' + late + ' day' + (late === 1 ? '' : 's') + ' after)' : '');
+    var btn = p.extra && !p.picked ? '' : (p.picked ? '<button class="btn small primary" data-act="pickextra" data-v="' + p.date + '">✓ Extra</button>' :
+      '<button class="link" data-act="pickextra" data-v="' + p.date + '">Make extra</button>');
+    return '<div class="fline" style="grid-template-columns:1fr auto"><div><b>' + shortDate(p.date) + yr(p.date) + '</b><div class="sub2">' + what + '</div></div><div>' + btn + '</div></div>';
   }).join('');
-  var el = modal('<h3>Paycheck calendar</h3><p style="margin-top:0">Each check pays the next bill date (the 1st or 15th). When the next bill date is 15 or more days away, that check is the extra one: no bills, ' +
-    money(extraCheck().mine) + ' to the joint. You can also pick a check to be the extra.</p><div class="rows">' + rows + '</div>' +
-    '<details style="margin-top:12px"><summary>Edit paydays</summary><p class="sub2">One date per line (like 11/6/2026). After the last one, every 14 days is assumed. Use this when the new KTA payroll calendar comes out.</p>' +
-    '<form id="mform"><textarea name="days" rows="8" style="width:100%;font:inherit">' + payDays().slice(1).map(function (d) { return +d.slice(5, 7) + '/' + +d.slice(8) + '/' + d.slice(0, 4); }).join('\n') + '</textarea>' +
-    '<div class="mact"><button type="button" class="btn" data-m="no">Close</button><button class="btn primary">Save paydays</button></div></form></details>' +
-    '<div class="mact"><button type="button" class="btn" data-m="no">Done</button></div>');
-  el.onclick = function (e) {
-    var pk = e.target.closest('[data-pick]');
-    if (pk) {
-      var list = extraPicked(), d = pk.dataset.pick, i = list.indexOf(d);
-      if (i >= 0) list.splice(i, 1); else list.push(d);
-      undoLabel = 'changing the extra paycheck';
-      setSetting('extraPicked', list.sort().join(','));
-      closeModal(); render(); payCalBox(); return;
-    }
-    if (e.target.closest('[data-m="no"]') || e.target === el) closeModal();
-  };
-  el.querySelector('#mform').onsubmit = function (e) {
-    e.preventDefault();
-    var bad = [], days = [];
-    e.target.days.value.split(/[\n,]+/).forEach(function (t) { if (!t.trim()) return; var d = parseDay(t); if (d) days.push(d); else bad.push(t.trim()); });
-    if (bad.length || !days.length) { toast(bad.length ? 'I can’t read: ' + esc(bad.slice(0, 3).join(', ')) : 'Add at least one date'); return; }
-    days.sort();
-    undoLabel = 'changing the paydays';
-    setSetting('paydays', days.join(','));
-    closeModal(); render(); toast('Paydays saved <button class="toast-btn" data-act="undo">Undo</button>', 6000);
-  };
+  h += '</div>';
+  if (ahead.length > 1) h += '<p class="sub2" style="padding:8px 20px 0">Extra checks coming: ' + ahead.map(function (p) { return shortDate(p.date) + yr(p.date); }).join(', ') + '.</p>';
+  h += '<details style="padding:8px 20px 16px"><summary>Edit paydays</summary><p class="sub2">One date per line (like 11/6/2026). After the last one, every 14 days is assumed. Use this when the new KTA payroll calendar comes out.</p>' +
+    '<form data-form="paydays"><textarea name="days" rows="8" style="width:100%;font:inherit">' + payDays().slice(1).map(function (d) { return +d.slice(5, 7) + '/' + +d.slice(8) + '/' + d.slice(0, 4); }).join('\n') + '</textarea>' +
+    '<div class="mact"><button class="btn primary">Save paydays</button></div></form></details></section>';
+  return h;
 }
 function linkBox(bankId) {
   var b = find('Checking', bankId), mm = moneyMath(calc());
@@ -3146,7 +3191,7 @@ function staleBanner() {
 
 function render() {
   var m = calc();
-  var views = { cards: viewCards, joint: viewJoint, bills: viewBills, money: viewMoney, savings: viewSavings, christmas: viewChristmas, bank: viewBank, search: viewSearch };
+  var views = { cards: viewCards, joint: viewJoint, bills: viewBills, money: viewMoney, extra: viewExtra, savings: viewSavings, christmas: viewChristmas, bank: viewBank, search: viewSearch };
   if (SHOW_LONG_RANGE) views.long = viewLong;
   if (!views[view]) view = 'cards';
   var banner = ''; try { banner = staleBanner(); } catch (e) { console.error(e); }
@@ -3410,7 +3455,20 @@ document.addEventListener('click', function (e) {
   else if (a === 'paid') { var c = find('Cards', id); undoLabel = 'marking ' + c.name + (c.paid ? ' unpaid' : ' paid'); upsert('Cards', { id: id, paid: !c.paid }); markPaySeen(id); render(); }
   else if (a === 'paynudge') { var pc = find('Cards', id); undoLabel = 'marking ' + pc.name + ' paid'; upsert('Cards', { id: id, paid: true }); markPaySeen(id); render();
     toast(esc(pc.name) + ' marked paid <button class="toast-btn" data-act="undo">Undo</button>', 6000); }
-  else if (a === 'paycal') { payCalBox(); }
+  else if (a === 'paycal') { view = 'extra'; store('view', view); render(); window.scrollTo(0, 0); }
+  else if (a === 'pickextra') {
+    undoLabel = 'changing the extra paycheck';
+    var pe = pickExtra(b.dataset.v); render();
+    toast((pe.on ? shortDate(b.dataset.v) + ' is the extra check' + (pe.dropped.length ? '; ' + pe.dropped.map(shortDate).join(', ') + ' isn’t any more' : '') : shortDate(b.dataset.v) + ' isn’t picked any more') +
+      ' <button class="toast-btn" data-act="undo">Undo</button>', 7000);
+  }
+  else if (a === 'xldel') {
+    var xl = extraList(), xr = xl.filter(function (l) { return l.id === id; })[0]; if (!xr) return;
+    undoLabel = 'removing “' + xr.name + '”'; saveExtraList(xl.filter(function (l) { return l.id !== id; })); render();
+    toast('Removed “' + esc(xr.name) + '” <button class="toast-btn" data-act="undo">Undo</button>', 6000);
+  }
+  else if (a === 'xlreset') { undoLabel = 'starting the extra check list over'; setSetting('extraList', ''); render();
+    toast('Back to Food, Disney, Christmas and Extra from Monthly Bills <button class="toast-btn" data-act="undo">Undo</button>', 6000); }
   else if (a === 'xmasmoved') {
     var xf = xmasFund(), xa = r2(+b.dataset.v || 0); if (!xf || !xa) return;
     undoLabel = 'logging the Christmas money move';
@@ -3542,6 +3600,12 @@ document.addEventListener('change', function (e) {
   }
   var el = e.target; if (!el.dataset || !el.dataset.t || !el.dataset.id) return;
   var t = el.dataset.t, f = el.dataset.f, id = el.dataset.id, v = el.value;
+  if (t === 'ExtraList') {
+    var xl = extraList(), xr = xl.filter(function (l) { return l.id === id; })[0]; if (!xr) { render(); return; }
+    if (f === 'amount') { var xn = parseAmt(v); if (xn === null) { render(); return; } xr.amount = xn; }
+    else { v = v.trim(); if (!v) { render(); return; } xr.name = v; }
+    undoLabel = 'editing the extra check list'; saveExtraList(xl); setTimeout(render, 0); return;
+  }
   if (f === 'who' && v === '__custom') { render(); customBox(t, id); return; }
   if (f === 'who' && v.indexOf('xmas:') === 0) {
     var xr = find(t, id), xo = {}; if (!xr) return;
@@ -3582,6 +3646,19 @@ document.addEventListener('submit', function (e) {
     CONN = { url: link, key: key }; showConnect.editLink = false;
     load();
     return;
+  }
+  if (form.dataset.form === 'paydays') {
+    undoLabel = 'changing the paydays';
+    var sp = savePaydays(form.querySelector('[name="days"]').value);
+    if (sp.error) { toast(sp.error); return; }
+    render(); toast('Paydays saved <button class="toast-btn" data-act="undo">Undo</button>', 6000); return;
+  }
+  if (form.dataset.form === 'xladd') {
+    var xi = form.querySelector('[name="item"]').value.trim(), xa = parseAmt(form.querySelector('[name="amount"]').value);
+    if (!xi || xa === null) return nudge(form);
+    undoLabel = 'adding to the extra check list';
+    saveExtraList(extraList().concat([{ id: uid('xl'), name: xi, amount: xa }]));
+    focusAfter = '#add-xl'; render(); return;
   }
   undoLabel = 'adding';
   var k = form.dataset.form, val = function (n) { var el = form.querySelector('[name="' + n + '"]'); return el ? el.value.trim() : ''; };

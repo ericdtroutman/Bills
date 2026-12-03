@@ -155,8 +155,8 @@ function yes(label, ok, detail) { return { label: label, ok: !!ok, want: '', got
 function says(label, text, hay) { return { label: label, ok: hay.indexOf(text) >= 0, want: '', got: hay.indexOf(text) >= 0 ? '' : 'It says: “' + hay.slice(0, 220) + '…”' }; }
 function pagesDraw() {
   var bad = [];
-  ['Money', 'Joint', 'Cards'].forEach(function (v) { try { A['view' + v](A.calc()); } catch (e) { bad.push(v + ': ' + e.message); } });
-  return yes('My Money, Joint and Cards pages draw without errors', !bad.length, bad.join('; '));
+  ['Money', 'Joint', 'Cards', 'Extra'].forEach(function (v) { try { A['view' + v](A.calc()); } catch (e) { bad.push(v + ': ' + e.message); } });
+  return yes('My Money, Joint, Cards and Extra check pages draw without errors', !bad.length, bad.join('; '));
 }
 
 /* ---------------------------------------------------------------- the scenarios */
@@ -384,7 +384,21 @@ SCENARIOS.push({
       check: function () { var m = mm(); return [
         yes('Dec 18 is the extra paycheck; Dec 31 pays the Jan 1 bills', A.planFor('2026-12-18').extra && A.planFor('2026-12-31').bill === '2027-01-01'),
         money('Set aside for the joint on the extra check', 808, m.P['new'].reserve),
-        says('Checklist explains the extra check', 'Extra paycheck: $808.00 to the joint', wrapText())]; } }
+        says('Checklist explains the extra check', 'Extra check: $808.00 to the joint, your half of the $1,616.00', wrapText())]; } },
+    { t: 'Eric types his own list on the Extra check tab: Groceries 270, Disney 394, Spending 252, Dance 50.01 (no Christmas this year)', run: function () {
+        A.saveExtraList([{ id: 'x1', name: 'Groceries', amount: 270 }, { id: 'x2', name: 'Disney', amount: 394 }, { id: 'x3', name: 'Spending money', amount: 252 }, { id: 'x4', name: 'Dance', amount: 50.01 }]);
+      }, check: function () { var x = A.extraCheck(), m = mm(); return [
+        money('Total to the joint', 966.01, x.total),
+        money('Eric sends half', 483.01, x.mine),
+        money('Arianna sends the other half', 483.00, x.hers),
+        yes('The halves add up to the total', Math.abs(x.mine + x.hers - x.total) < 0.005),
+        money('My Money sets aside Eric\'s half instead of $808', 483.01, m.P['new'].reserve),
+        says('Checklist uses the new list', 'Extra check: $483.01 to the joint, your half of the $966.01', wrapText()),
+        says('Extra check tab shows the total', '$966.01', A.viewExtra())]; } },
+    { t: 'Start over from Monthly Bills', run: function () { setS('extraList', ''); }, check: function () { return [
+        money('Back to the old $808', 808, A.extraCheck().mine), money('Set aside again', 808, mm().P['new'].reserve)]; } },
+    { t: 'A broken list falls back to Monthly Bills', run: function () { setS('extraList', '{oops'); }, check: function () { return [
+        money('Still $808', 808, A.extraCheck().mine), pagesDraw()]; } }
   ]
 });
 
@@ -661,7 +675,20 @@ SCENARIOS.push({
         yes('Dates read right', A.parseDay('1/1/2027') === '2027-01-01' && A.parseDay('nonsense') === null),
         yes('Jan 1 check pays the Jan 1 bills', p('2027-01-01').bill === '2027-01-01'),
         yes('Every 14 days after the last one', !!A.payPlan().filter(function (x) { return x.date === '2027-01-15'; })[0]),
-        pagesDraw()]; } }
+        pagesDraw()]; } },
+    { t: 'Back to the built-in calendar; Eric picks Dec 4 as the extra (Dec 3, 2026)', run: function () {
+        setS('paydays', ''); setS('extraPicked', ''); A.S.Settings = A.S.Settings.filter(function (r) { return r.id !== 'paydays' && r.id !== 'extraPicked'; });
+        A.pickExtra('2026-12-04');
+      }, check: function () { var p = function (d) { return A.planFor(d) || {}; }; return [
+        yes('Dec 4 is the extra check', p('2026-12-04').extra && p('2026-12-04').picked),
+        yes('Dec 18 was un-picked (within 4 weeks), so it pays the Dec 15 bills', !p('2026-12-18').extra && p('2026-12-18').bill === '2026-12-15'),
+        yes('Dec 31 still pays the Jan 1 bills', p('2026-12-31').bill === '2027-01-01'),
+        yes('Only Dec 4 is picked', A.extraPicked().join(',') === '2026-12-04'),
+        yes('Next extra check is Dec 4', onDay('2026-12-03', function () { var n = A.nextExtraPay(); return n && n.date === '2026-12-04'; })),
+        yes('The tab says Dec 18 pays 3 days after', onDay('2026-12-03', function () { return A.viewExtra().indexOf('(3 days after)') >= 0; }))]; } },
+    { t: 'Tap Dec 4 again to un-pick it', run: function () { A.pickExtra('2026-12-04'); }, check: function () { var p = function (d) { return A.planFor(d) || {}; }; return [
+        yes('Nothing picked', A.extraPicked().length === 0),
+        yes('Dec 4 pays the Dec 15 bills again', p('2026-12-04').bill === '2026-12-15')]; } }
   ]
 });
 
