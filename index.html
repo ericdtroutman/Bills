@@ -481,8 +481,10 @@
     .tile.hero { grid-column: 1 / -1; }
     .tile .hint { font-size: 11.5px; }
     .top-in { flex-wrap: wrap; gap: 8px 10px; padding: 8px 14px 6px; }
-    nav { order: 3; flex-basis: 100%; margin: 0 -14px; padding: 0 10px 2px;
-      -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 12px, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, transparent 0, #000 12px, #000 calc(100% - 28px), transparent); }
+    /* every tab shows on a phone: they wrap onto a second row instead of scrolling off the edge
+       (Dec 4, 2026: adding Extra check pushed Bank Sync out of sight) */
+    nav { order: 3; flex-basis: 100%; flex-wrap: wrap; overflow: visible; gap: 2px 0; margin: 0 -6px; padding: 0 0 2px; }
+    nav button { padding: 6px 8px; font-size: 13px; }
     main { padding: 18px 12px 96px; }
     .phead, .breakdown, .addrow, .hrow, .row, .pfoot, .pend-head, .xline { padding-left: 14px; padding-right: 14px; }
     .g-charge { grid-template-columns: 24px 1fr 92px 86px 24px; }
