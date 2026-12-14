@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#FFFFFF">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>What were these?</title>
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<!--
+  Ask Arianna (Dec 14, 2026). Eric emails this link from the Cards page. It carries the app's Google script link and a key in
+  the part after #, which never leaves the phone except to that script. She types a PIN, sees the card charges nobody has
+  labeled yet and types what each one was. Her words become notes Eric sees on the Cards page; she never picks who pays.
+  Nothing is saved on her phone (not even the PIN).
+-->
+<style>
+  :root {
+    --bg: #F4F6F9; --surface: #FFFFFF; --ink: #0F172A; --ink2: #334155; --muted: #64748B; --faint: #94A3B8;
+    --line: #E3E8EF; --soft: #F7F9FC; --accent: #3B5BDB; --accent-soft: #EDF2FF; --accent-ink: #2B44B0;
+    --good: #2B8A3E; --good-soft: #EBFBEE; --bad: #D63031; --bad-soft: #FFF1F1;
+    --radius: 14px; --radius-s: 10px; --ring: 0 0 0 3px rgba(59,91,219,.22);
+    --shadow: 0 1px 2px rgba(15,23,42,.05), 0 1px 1px rgba(15,23,42,.03);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.45 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+  button, input { font: inherit; color: inherit; }
+  .num { font-variant-numeric: tabular-nums; }
+  main { max-width: 560px; margin: 0 auto; padding: calc(20px + env(safe-area-inset-top)) 16px calc(110px + env(safe-area-inset-bottom)); }
+  h1 { font-size: 24px; letter-spacing: -.5px; margin: 6px 0 6px; }
+  .lede { color: var(--ink2); margin: 0 0 18px; }
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 20px; }
+  label.l { display: block; font-weight: 600; margin-bottom: 6px; }
+  input.pin { width: 100%; font-size: 26px; letter-spacing: 12px; text-align: center; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius-s); outline: none; }
+  input:focus { border-color: var(--accent); box-shadow: var(--ring); }
+  .btn { border: 1px solid var(--line); background: #fff; border-radius: var(--radius-s); padding: 11px 16px; font-weight: 600; cursor: pointer; min-height: 44px; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn[disabled] { opacity: .55; cursor: default; }
+  .wide { width: 100%; margin-top: 14px; }
+  .msg { margin-top: 12px; font-size: 14px; color: var(--bad); min-height: 1em; }
+  .msg.ok { color: var(--good); }
+  .list { display: grid; gap: 10px; }
+  .ch { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 14px 14px 12px; }
+  .ch.done { border-color: #B2DFBC; }
+  .top { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+  .item { font-weight: 600; overflow-wrap: anywhere; }
+  .amt { font-weight: 700; white-space: nowrap; }
+  .amt.neg { color: var(--good); }
+  .meta { font-size: 12.5px; color: var(--muted); margin: 2px 0 10px; }
+  .chip { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: #E9EDF3; color: var(--muted); margin-left: 4px; }
+  .ch input { width: 100%; border: 1px solid var(--line); border-radius: var(--radius-s); padding: 10px 12px; outline: none; font-size: 16px; background: var(--soft); }
+  .ch input:focus { background: #fff; }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; background: rgba(255,255,255,.94); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+    border-top: 1px solid var(--line); padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
+  .bar .in { max-width: 560px; margin: 0 auto; display: flex; gap: 12px; align-items: center; }
+  .bar .note { flex: 1; font-size: 13px; color: var(--muted); }
+  .empty { text-align: center; color: var(--ink2); padding: 28px 16px; }
+  .foot { margin-top: 18px; font-size: 12.5px; color: var(--muted); text-align: center; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main id="app"><h1>What were these?</h1><p class="lede">Loading…</p></main>
+<div class="bar" id="bar" hidden><div class="in"><div class="note" id="barNote"></div><button class="btn primary" id="send">Send to Eric</button></div></div>
+<script>
+(function () {
+  var app = document.getElementById('app'), bar = document.getElementById('bar');
+  var q = {}; location.hash.replace(/^#/, '').split('&').forEach(function (p) { var i = p.indexOf('='); if (i > 0) q[p.slice(0, i)] = decodeURIComponent(p.slice(i + 1)); });
+  var url = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(q.a || '') ? q.a : null, key = q.t || '';
+  var pin = '', list = [], typed = {}, until = '';
+
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  var FMT = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  function money(n) { n = Math.round((+n || 0) * 100) / 100; return (n < 0 ? '-' : '') + '$' + FMT.format(Math.abs(n)); }
+  function day(d, year) { if (!d) return ''; var x = new Date(String(d).slice(0, 10) + 'T12:00:00'); return isNaN(x) ? '' : x.toLocaleDateString('en-US', year ? { weekday: 'short', month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric' }); }
+
+  function call(fn, extra) {
+    var req = { fn: fn, ask: key, pin: pin };
+    Object.keys(extra || {}).forEach(function (k) { req[k] = extra[k]; });
+    return fetch(url, { method: 'POST', body: JSON.stringify(req), redirect: 'follow', credentials: 'omit', headers: { 'Content-Type': 'text/plain;charset=utf-8' } })
+      .then(function (r) { if (!r.ok) throw new Error('Google didn’t answer (' + r.status + '). Try again in a minute.'); return r.json(); })
+      .then(function (j) { if (!j.ok) { var e = new Error(String(j.error || 'Something went wrong.')); e.code = (e.message.match(/^(ASK[A-Z]+):/) || [])[1]; throw e; } return j.data; });
+  }
+  function clean(m) { return String(m || '').replace(/^ASK[A-Z]+:\s*/, ''); }
+
+  function stop(text) { bar.hidden = true; app.innerHTML = '<h1>What were these?</h1><div class="panel"><p style="margin:0">' + esc(text) + '</p></div>'; }
+
+  function pinScreen(isNew, note) {
+    bar.hidden = true;
+    app.innerHTML = '<h1>What were these?</h1><p class="lede">Eric would like to know what a few card charges were.</p>' +
+      '<form class="panel" id="pf"><label class="l" for="p1">' + (isNew ? 'Pick a 4-digit PIN' : 'Your PIN') + '</label>' +
+      (isNew ? '<p style="margin:-2px 0 10px;color:var(--muted);font-size:13.5px">You’ll type it each time you open a link from Eric. Only you need to know it.</p>' : '') +
+      '<input class="pin num" id="p1" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" aria-label="PIN">' +
+      (isNew ? '<label class="l" for="p2" style="margin-top:12px">Type it again</label><input class="pin num" id="p2" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off">' : '') +
+      '<button class="btn primary wide" id="go">Continue</button><div class="msg" id="pm">' + esc(note || '') + '</div></form>';
+    var p1 = document.getElementById('p1'), p2 = document.getElementById('p2'), pm = document.getElementById('pm'), go = document.getElementById('go');
+    p1.focus();
+    document.getElementById('pf').onsubmit = function (e) {
+      e.preventDefault();
+      var a = p1.value.trim();
+      if (!/^\d{4}$/.test(a)) { pm.textContent = 'Use 4 numbers.'; return; }
+      if (isNew && a !== (p2.value || '').trim()) { pm.textContent = 'The two PINs don’t match.'; return; }
+      pin = a; go.disabled = true; pm.textContent = '';
+      call('askList', isNew ? { newPin: true } : null).then(show, function (err) {
+        pin = ''; go.disabled = false;
+        if (err.code === 'ASKOFF') return stop(clean(err.message));
+        if (err.code === 'ASKNEWPIN' && !isNew) return pinScreen(true);
+        if (err.code === 'ASKPIN' && isNew) return pinScreen(false, 'You already have a PIN. Type that one.');
+        pm.textContent = clean(err.message); p1.value = ''; if (p2) p2.value = ''; p1.focus();
+      });
+    };
+  }
+
+  function changed() { return list.filter(function (c) { return (typed[c.id] !== undefined ? typed[c.id] : c.note).trim() !== (c.note || '').trim(); }); }
+  function updateBar() {
+    var n = changed().length, answered = list.filter(function (c) { return (typed[c.id] !== undefined ? typed[c.id] : c.note).trim(); }).length;
+    document.getElementById('barNote').textContent = n ? n + (n === 1 ? ' answer' : ' answers') + ' not sent yet' : answered + ' of ' + list.length + ' answered';
+    document.getElementById('send').disabled = !n;
+  }
+
+  function show(data) {
+    list = (data && data.charges) || []; until = (data && data.until) || ''; typed = {};
+    if (!list.length) {
+      bar.hidden = true;
+      app.innerHTML = '<h1>What were these?</h1><div class="panel empty">Nothing to answer right now. Every charge has been sorted.</div>' + foot();
+      return;
+    }
+    app.innerHTML = '<h1>What were these?</h1><p class="lede">Type a few words about each one, like “Matteo’s boots” or “mine, gift for Mom.” Skip any you don’t know. Eric sorts out who pays.</p>' +
+      '<div class="list">' + list.map(function (c) {
+        return '<div class="ch' + (c.note ? ' done' : '') + '" data-id="' + esc(c.id) + '"><div class="top"><div class="item">' + esc(c.item || 'Charge') + '</div>' +
+          '<div class="amt num' + (c.amount < 0 ? ' neg' : '') + '">' + money(c.amount) + '</div></div>' +
+          '<div class="meta">' + esc(day(c.date, true)) + (c.card ? ' · ' + esc(c.card) : '') + (c.pending ? '<span class="chip">pending</span>' : '') + (c.amount < 0 ? '<span class="chip">refund</span>' : '') + '</div>' +
+          '<input data-id="' + esc(c.id) + '" maxlength="200" placeholder="What was it?" autocomplete="off" enterkeyhint="next" value="' + esc(c.note || '') + '"></div>';
+      }).join('') + '</div>' + foot();
+    bar.hidden = false; updateBar();
+  }
+  function foot() { return '<p class="foot">' + (until ? 'This link works through ' + esc(day(until, true)) + '. ' : '') + 'You can come back and change an answer.</p>'; }
+
+  app.addEventListener('input', function (e) {
+    var i = e.target.closest('input[data-id]'); if (!i) return;
+    typed[i.dataset.id] = i.value; i.closest('.ch').classList.toggle('done', !!i.value.trim()); updateBar();
+  });
+  app.addEventListener('keydown', function (e) {
+    var i = e.target.closest('input[data-id]'); if (!i || e.key !== 'Enter') return;
+    e.preventDefault(); var all = app.querySelectorAll('input[data-id]'), k = Array.prototype.indexOf.call(all, i);
+    if (all[k + 1]) all[k + 1].focus(); else i.blur();
+  });
+  document.getElementById('send').onclick = function () {
+    var btn = this, ch = changed(); if (!ch.length) return;
+    btn.disabled = true; btn.textContent = 'Sending…';
+    call('askSave', { answers: ch.map(function (c) { return { id: c.id, text: typed[c.id] !== undefined ? typed[c.id] : c.note }; }) }).then(function (data) {
+      btn.textContent = 'Send to Eric'; show(data);
+      var n = document.getElementById('barNote'); n.textContent = 'Sent. Thank you!'; n.style.color = 'var(--good)';
+      setTimeout(function () { n.style.color = ''; updateBar(); }, 3500);
+    }, function (err) {
+      btn.textContent = 'Send to Eric'; btn.disabled = false;
+      if (err.code === 'ASKOFF') return stop(clean(err.message));
+      if (err.code === 'ASKPIN' || err.code === 'ASKLOCKED') { pin = ''; return pinScreen(false, clean(err.message)); }
+      var n = document.getElementById('barNote'); n.textContent = clean(err.message); n.style.color = 'var(--bad)';
+    });
+  };
+  window.addEventListener('beforeunload', function (e) { if (list.length && changed().length) { e.preventDefault(); e.returnValue = ''; } });
+
+  if (!url || key.length < 20) return stop('This link is missing a piece. Ask Eric to send it again.');
+  // first ask without a PIN: the answer says whether the link works and whether she has picked a PIN yet (it doesn't count as a wrong try)
+  call('askList').then(show, function (err) {
+    if (err.code === 'ASKOFF' || err.code === 'ASKLOCKED') return stop(clean(err.message));
+    if (err.code === 'ASKNEWPIN') return pinScreen(true);
+    if (err.code === 'ASKPIN') return pinScreen(false);
+    stop(clean(err.message));
+  });
+})();
+</script>
+</body>
+</html>

@@ -444,6 +444,10 @@
   .row.needs:hover { background: #FFF4D6; }
   select.who.blank { background: #FFEDB3; color: var(--warn); box-shadow: inset 0 0 0 1px #F2C94C; }
   .sub2 { font-size: 11.5px; color: var(--muted); margin-top: -4px; padding-bottom: 4px; line-height: 1.35; }
+  /* Arianna's note on a charge (Ask Arianna, Dec 14, 2026) */
+  .asknote { font-size: 12.5px; color: var(--ink2); line-height: 1.35; padding-bottom: 6px; overflow-wrap: anywhere; }
+  .askchip { display: inline-block; font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: #FFF0F6; color: #A61E4D; margin-right: 6px; vertical-align: 1px; }
+  .mbox a.btn { display: inline-flex; align-items: center; justify-content: center; }
   .sub2 .dup { color: var(--bad); font-weight: 600; }
   .badge.warn { background: #FFF0C2; color: var(--warn); }
   .bk.warn { background: #FFF3CC; color: var(--warn); border-color: #F7DC8A; }
@@ -1175,7 +1179,9 @@ function viewCards(m) {
       m.returning.length ? money(sum(m.returning, function (x) { return x.amount; })) + ' being returned, not counted' :
       (m.pend.n ? 'Includes ' + money(m.pend.all) + ' pending' : 'Every charge has a person')), warn: !!m.needN }) +
     '</div>';
-  h += '<div class="page-actions"><button class="btn small" data-act="ariannapdf" title="Opens a PDF of her charges and her half of Split, ready to print">Print Arianna’s summary (PDF)</button></div>';
+  var askN = askOpen().length, AN = askNotes();
+  h += '<div class="page-actions"><button class="btn small" data-act="ariannapdf" title="Opens a PDF of her charges and her half of Split, ready to print">Print Arianna’s summary (PDF)</button>' +
+    '<button class="btn small" data-act="askarianna" title="Email Arianna a link where she types what the unlabeled charges were">Ask Arianna' + (askN ? ' (' + askN + ')' : '') + '</button></div>';
 
   h += payNudge(cards);
   h += xmasNudge();
@@ -1248,7 +1254,7 @@ function viewCards(m) {
     pend.forEach(function (x) {
       h += '<div class="row g-charge' + (x.hold ? ' held' : '') + '" data-charge="' + esc(x.id) + '"><button class="holdbox' + (x.hold ? ' on' : '') + '" data-act="hold" data-t="Pending" data-id="' + esc(x.id) + '" title="' +
         (x.hold ? 'On hold. Click to count it again' : 'Put on hold (counts toward the next pay period)') + '"></button><div><div class="item" style="padding:7px 0">' + esc(x.item) + '<span class="pchip">pending</span>' + (x.hold ? ' <span class="hchip">on hold</span>' : '') + '</div>' +
-        (x.date ? '<div class="sub2">' + shortDate(x.date) + '</div>' : '') + '</div>' +
+        (x.date ? '<div class="sub2">' + shortDate(x.date) + '</div>' : '') + askNoteLine(AN[x.id]) + '</div>' +
         '<div class="r num' + (x.amount < 0 ? ' neg-txt' : '') + '">' + money(x.amount) + '</div>' + whoSelect(x, 'Pending') +
         '<div style="text-align:right">' + (x.hold ? '' : '<button class="btn small" style="white-space:nowrap" data-act="pendpaid" data-id="' + esc(x.id) + '" title="Already paid with the last card payment">Paid</button>') + '</div></div>';
     });
@@ -1301,7 +1307,7 @@ function viewCards(m) {
       h += '<div class="row g-charge' + (x.hold ? ' held' : x.who ? '' : ' needs') + '" data-charge="' + x.id + '">' +
         '<button class="holdbox' + (x.hold ? ' on' : '') + '" data-act="hold" data-id="' + x.id + '" title="' + (x.hold ? 'On hold. Click to count it again' : 'Put on hold (not counted, stays when you clear the card)') + '"></button>' +
         '<div>' + textCell('Charges', x.id, 'item', x.item) +
-        (info ? '<div class="sub2">' + info + '</div>' : '') + '</div>' + amtCell('Charges', x.id, 'amount', x.amount) +
+        (info ? '<div class="sub2">' + info + '</div>' : '') + askNoteLine(AN[x.id]) + '</div>' + amtCell('Charges', x.id, 'amount', x.amount) +
         whoSelect(x) + '<button class="x" title="Delete" data-act="del" data-t="Charges" data-id="' + x.id + '">×</button></div>';
     });
     h += '</div>';
@@ -3293,6 +3299,107 @@ function customBox(table, id) {
   };
   show(); if (inputs[0]) inputs[0].focus();
 }
+/* ---- Ask Arianna (Dec 14, 2026, Eric: "send to her and then on the sheet it says what she put it as and then i can categorize it").
+   Ask Arianna on the Cards page writes an email (Eric's own mail app; the script sends nothing) with a link to ask.html.
+   She types a PIN, sees the charges with no person yet and types what each one was. The script keeps her words in the
+   Settings row askNotes; this page only reads them and shows them under each charge, tagged Arianna. She never picks a label
+   and nothing she types changes any money. The link (Settings row askLink: {token, until}) works for 14 days; sending again
+   keeps the same link and adds 14 days, Turn off ends it. Her PIN is hashed in the script's properties; Forget her PIN lets
+   her pick a new one. */
+var ASK_DAYS = 14;
+function askOpen() {   // the same charges her page lists: no person, not on hold, not being returned; pending too
+  return S.Charges.filter(function (c) { return !c.who && !c.hold && !c.ret; })
+    .concat((S.Pending || []).filter(function (c) { return !c.who && !c.hold; }));
+}
+/* chargeId -> her note. A note left on a pending charge follows it once it posts (same card, same amount, within 10 days). */
+function askNotes() {
+  var notes = jsonSetting('askNotes'), out = {}, here = {};
+  S.Charges.concat(S.Pending || []).forEach(function (c) { here[c.id] = true; });
+  Object.keys(notes).forEach(function (k) { if (here[k] && notes[k] && notes[k].text) out[k] = notes[k]; });
+  Object.keys(notes).forEach(function (k) {
+    var n = notes[k]; if (here[k] || !n || !n.text || k.indexOf('pd|') !== 0) return;
+    var c = S.Charges.filter(function (x) {
+      return !out[x.id] && x.cardId === n.cardId && Math.abs(+x.amount - +n.amount) < 0.005 &&
+        (!n.date || !x.date || Math.abs(new Date(x.date) - new Date(n.date)) <= 10 * 864e5);
+    }).sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); })[0];
+    if (c) out[c.id] = n;
+  });
+  return out;
+}
+function askNoteLine(n) { return n ? '<div class="asknote"><span class="askchip">Arianna</span>' + esc(n.text) + '</div>' : ''; }
+function askLinkUrl(token) {
+  return new URL('ask.html', location.href).href.replace(/[?#].*$/, '') + '#a=' + encodeURIComponent(CONN.url) + '&t=' + token;
+}
+function askToken() {
+  var b = new Uint8Array(24); crypto.getRandomValues(b);
+  return btoa(String.fromCharCode.apply(null, b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function askBox() {
+  var link = jsonSetting('askLink'), on = !!(link.token && link.until && link.until >= today());
+  var open = askOpen(), notes = askNotes(), answered = open.filter(function (c) { return notes[c.id]; }).length;
+  var last = Object.keys(notes).map(function (k) { return String(notes[k].at || ''); }).sort().pop();
+  var pinSet = setting('askPinSet', '');
+  var el = modal('<h3>Ask Arianna</h3><p>She gets an email with a link to a simple page listing the charges with no person yet' +
+    (open.length ? ' (' + open.length + ' right now)' : ' (none right now)') + '. She types what each one was. Her words show here under each charge, tagged <span class="askchip">Arianna</span>, and you still pick who it’s for.</p>' +
+    '<form id="mform"><label style="display:block;font-weight:600;margin-bottom:4px">Her email</label>' +
+    '<input name="email" type="email" inputmode="email" autocomplete="off" placeholder="name@example.com" value="' + esc(setting('askEmail', '')) + '">' +
+    '<p style="font-size:13px;color:var(--muted);margin:-4px 0 12px">' +
+      (on ? 'The link works through ' + esc(shortDate(link.until)) + '. Sending again keeps the same link and adds 14 days.' : 'A new link is made when you tap Write the email. It works for 14 days.') +
+      ' ' + (pinSet ? 'She has picked her PIN.' : 'She picks a 4-digit PIN the first time she opens it.') +
+      (answered || last ? '<br>Answered: ' + answered + ' of ' + open.length + (last ? ' · last answer ' + esc(shortDate(last.slice(0, 10))) + (last.length > 10 ? ' ' + esc(new Date(last).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })) : '') : '') : '') + '</p>' +
+    '<div class="mact" style="flex-wrap:wrap">' +
+      (on ? '<button type="button" class="btn small" data-m="off" style="margin-right:auto">Turn off the link</button>' : '') +
+      (pinSet ? '<button type="button" class="btn small" data-m="pin"' + (on ? '' : ' style="margin-right:auto"') + '>Forget her PIN</button>' : '') +
+      '<button type="button" class="btn" data-m="no">Cancel</button><button class="btn primary">Write the email</button></div></form>');
+  var input = el.querySelector('input[name=email]');
+  if (!input.value) input.focus();
+  el.onclick = function (e) {
+    var b = e.target.closest('[data-m]');
+    if (e.target === el || (b && b.dataset.m === 'no')) return closeModal();
+    if (!b) return;
+    if (b.dataset.m === 'off') {
+      closeModal(); undoLabel = 'turning off Arianna’s link'; setSetting('askLink', ''); render();
+      toast('Arianna’s link is off. Send a new one any time.');
+    } else if (b.dataset.m === 'pin') {
+      b.disabled = true;
+      api('askPinReset').then(function () {
+        var r = find('Settings', 'askPinSet'); if (r) r.value = '';
+        closeModal(); toast('Her PIN is forgotten. She picks a new one next time she opens the link.');
+      }, function (err) { b.disabled = false; toast(esc(cleanMsg(err.message))); });
+    }
+  };
+  el.querySelector('#mform').onsubmit = function (e) {
+    e.preventDefault();
+    var email = input.value.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { input.focus(); toast('Type her email address first.'); return; }
+    undoLabel = 'making Arianna’s link';
+    if (email !== setting('askEmail', '')) setSetting('askEmail', email);
+    var token = on ? link.token : askToken(), until = addDays(today(), ASK_DAYS);
+    setSetting('askLink', JSON.stringify({ token: token, until: until, made: on && link.made ? link.made : today() }));
+    var n = open.length, body = 'Hi! Can you tell me what ' + (n === 1 ? 'this card charge was' : 'these ' + (n || '') + ' card charges were').replace('  ', ' ') + '? ' +
+      'Open the link, type your PIN, and type a few words next to each one. Skip any you don’t know.\n\n' + askLinkUrl(token) +
+      '\n\nThe link works through ' + shortDate(until) + '.';
+    var mail = 'mailto:' + email + '?subject=' + encodeURIComponent('What were these card charges?') + '&body=' + encodeURIComponent(body);
+    // the link only works once the Sheet has it, so the email opens after the save (a tap on a real link, which phones allow)
+    var box = el.querySelector('.mbox');
+    box.innerHTML = '<h3>Ask Arianna</h3><p id="askWait">Saving the link…</p>';
+    render();
+    var t0 = Date.now();
+    (function wait() {
+      if (!document.getElementById('askWait')) return;
+      if (busy || queue.length) {
+        if (Date.now() - t0 < 20000) return setTimeout(wait, 250);
+        box.innerHTML = '<h3>Ask Arianna</h3><p>The link didn’t save yet (no signal?). Try again in a minute.</p><div class="mact"><button class="btn" data-m="no">Close</button></div>';
+        return;
+      }
+      box.innerHTML = '<h3>Ask Arianna</h3><p>The link is ready. Your email app opens with it filled in; just tap Send.</p>' +
+        '<div class="mact" style="flex-wrap:wrap"><button type="button" class="btn" data-m="copy" style="margin-right:auto">Copy the link</button>' +
+        '<button type="button" class="btn" data-m="no">Close</button><a class="btn primary" id="askMail" href="' + esc(mail) + '" style="text-decoration:none">Open the email</a></div>';
+      box.querySelector('[data-m="copy"]').onclick = function () { copyText(askLinkUrl(token)); };
+      box.querySelector('#askMail').onclick = function () { setTimeout(closeModal, 300); };
+    })();
+  };
+}
 var toastTimer;
 function toast(html, ms) {
   var t = document.getElementById('toast'); t.innerHTML = html; t.classList.add('on');
@@ -3386,6 +3493,7 @@ document.addEventListener('click', function (e) {
   }
   else if (a === 'jkset') { setJointKind(id, b.dataset.k); }
   else if (a === 'ariannapdf') ariannaPdf();
+  else if (a === 'askarianna') askBox();
   else if (a === 'jointtoggle') { jointOpen = !jointOpen; store('jointOpen', jointOpen ? '1' : '0'); render(); }
   else if (a === 'clearcash') {
     var cl = (S.JointCash || []).slice();
