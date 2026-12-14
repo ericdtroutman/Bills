@@ -74,7 +74,7 @@ function makeWorld(codePath, opts) {
   opts = opts || {};
   const ss = opts.ss || new Spreadsheet('Bills App');
   const props = opts.props || { PASSCODE: 'made-up-passcode' };
-  const cache = {}, triggers = opts.triggers || [], log = [];
+  const cache = opts.cache || {}, triggers = opts.triggers || [], log = [];   // the script cache outlives a request, as on Google
   const world = { ss, props, log, batchCalls: 0, sheetsApi: opts.sheetsApi !== false, apiBreak: null, simplefin: opts.simplefin || { accounts: [], connections: [] } };
   const sandbox = {
     console: { log() {}, error(...a) { log.push(a.join(' ')); } },
@@ -121,9 +121,10 @@ function makeWorld(codePath, opts) {
   vm.runInContext(fs.readFileSync(codePath, 'utf8'), sandbox, { filename: codePath });
   world.sandbox = sandbox;
   world.post = (fn, extra) => JSON.parse(sandbox.doPost({ postData: { contents: JSON.stringify(Object.assign({ key: props.PASSCODE, fn }, extra || {})) } }).text);
+  world.raw = body => sandbox.doPost({ postData: { contents: body } }).text;   // a request exactly as a page sends it
   world.run = name => sandbox[name]();
   // a new request = a fresh run of the script against the same spreadsheet and properties
-  world.fresh = () => makeWorld(codePath, { ss, props, triggers, sheetsApi: world.sheetsApi, simplefin: world.simplefin });
+  world.fresh = () => makeWorld(codePath, { ss, props, cache, triggers, sheetsApi: world.sheetsApi, simplefin: world.simplefin });
   return world;
 }
 module.exports = { makeWorld, Spreadsheet, Sheet, TZ, formatDate };

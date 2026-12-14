@@ -136,6 +136,46 @@ n = n.fresh(); n.run('dailyBankSync'); ok('check still passes after the tidy', /
   ok('same amount long after clearing stays a return', n.ss.dump().Charges.some(r => +r[3] === -50));
   SF.accounts[0].transactions.splice(3);
 }
+// 16. Ask Arianna (Dec 14, 2026): her link lists unlabeled charges and saves only her notes, with a key, an end date and a PIN
+{
+  const setS = (k, v) => { const sh = sheet(n, 'Settings'); const r = sh.data.find(x => x[0] === k); if (r) r[1] = v; else sh.data.push([k, v]); };
+  const getS = k => (n.ss.dump().Settings.find(r => r[0] === k) || [])[1];
+  const cardId = sheet(n, 'Cards').data[1][0], T = 'k'.repeat(24);
+  addRows(n, 'Charges', [['ask_a', cardId, 'Shoe Store', 42.5, '', 950, day(2), '', false, '', '', '', ''], ['ask_b', cardId, 'Labeled', 10, 'Eric', 951, day(2), '', false, '', '', '', ''],
+    ['ask_c', cardId, 'Held', 7, '', 952, day(2), '', true, '', '', '', ''], ['ask_d', cardId, 'Returning', 9, '', 953, day(2), '', false, '', '', '', day(1)]]);
+  const chargesBefore = JSON.stringify(n.ss.dump().Charges), pendingBefore = JSON.stringify(n.ss.dump().Pending);
+  const ask = (fn, extra) => { n = n.fresh(); return n.post(fn, Object.assign({ key: undefined, ask: T }, extra || {})); };
+  ok('no link made yet: refused', /^ASKOFF:/.test(ask('askList').error));
+  setS('askLink', JSON.stringify({ token: T, until: day(-14) }));
+  ok('wrong key refused', /^ASKOFF:/.test(ask('askList', { ask: 'x'.repeat(24) }).error));
+  ok('first time: asks her to pick a PIN', /^ASKNEWPIN:/.test(ask('askList').error) && /^ASKNEWPIN:/.test(ask('askList', { pin: '12a4', newPin: true }).error));
+  let r16 = ask('askList', { pin: '4821', newPin: true });
+  ok('PIN picked: she sees the list', r16.ok && /^[\w-]+:[0-9a-f]+$/.test(n.props.ASK_PIN) && !/4821/.test(n.props.ASK_PIN) && getS('askPinSet') === day(0), r16);
+  const ids = (r16.data && r16.data.charges || []).map(c => c.id);
+  ok('…only charges with no person (not on hold, not returning), pending too', ids.includes('ask_a') && !ids.includes('ask_b') && !ids.includes('ask_c') && !ids.includes('ask_d') &&
+    r16.data.charges.some(c => c.pending) && r16.data.charges.find(c => c.id === 'ask_a').card !== '' && !('who' in r16.data.charges[0]), ids);
+  ok('the passcode is not needed, and the link can’t open the app', ask('getData', { pin: '4821' }).error && /^PASSCODE:/.test(ask('getData', { pin: '4821' }).error));
+  ok('wrong PIN refused', /^ASKPIN:/.test(ask('askList', { pin: '0000' }).error) && /^ASKPIN:/.test(ask('askList').error));
+  const pendId = r16.data.charges.find(c => c.pending).id;
+  r16 = ask('askSave', { pin: '4821', answers: [{ id: 'ask_a', text: '  Matteo’s   boots ' }, { id: pendId, text: 'mine' }, { id: 'ask_b', text: 'sneaky' }, { id: 'nope', text: 'x' }] });
+  const notes = JSON.parse(getS('askNotes') || '{}');
+  ok('her notes are saved, tidied, only for open charges', r16.ok && notes.ask_a.text === 'Matteo’s boots' && notes[pendId].text === 'mine' && !notes.ask_b && !notes.nope && notes.ask_a.cardId === cardId && +notes.ask_a.amount === 42.5, notes);
+  ok('…and come back on her list', r16.data.charges.find(c => c.id === 'ask_a').note === 'Matteo’s boots');
+  ok('no charge or pending row changed', JSON.stringify(n.ss.dump().Charges) === chargesBefore && JSON.stringify(n.ss.dump().Pending) === pendingBefore);
+  ask('askSave', { pin: '4821', answers: [{ id: pendId, text: '' }] });
+  ok('an empty answer takes her note off', !JSON.parse(getS('askNotes')).hasOwnProperty(pendId) && JSON.parse(getS('askNotes')).ask_a);
+  setS('askNotes', JSON.stringify(Object.assign(JSON.parse(getS('askNotes')), { old_one: { text: 'x', at: day(120) + 'T10:00' } })));
+  ask('askSave', { pin: '4821', answers: [{ id: 'ask_a', text: 'Matteo’s boots, size 2' }] });
+  ok('notes older than 90 days are dropped', !JSON.parse(getS('askNotes')).old_one && /size 2/.test(JSON.parse(getS('askNotes')).ask_a.text));
+  n = n.fresh(); n.post('askPinReset'); ok('Eric can forget her PIN (passcode needed)', !n.props.ASK_PIN && getS('askPinSet') === '' && /^PASSCODE:/.test(n.post('askPinReset', { key: 'nope' }).error));
+  ask('askList', { pin: '1111', newPin: true });
+  ['0000', '0001', '0002', '0003', '0004'].forEach(p => ask('askList', { pin: p }));
+  ok('5 wrong PINs lock the link', /^ASKLOCKED:/.test(ask('askList', { pin: '1111' }).error));
+  setS('askLink', JSON.stringify({ token: T, until: day(1) }));
+  ok('past its last day: refused', /^ASKOFF:/.test(ask('askList', { pin: '1111' }).error));
+  setS('askLink', '');
+  ok('turned off: refused', /^ASKOFF:/.test(ask('askList', { pin: '1111' }).error));
+}
 console.log(`${pass} passed, ${fail} failed · trips to the Sheet to open: ${tripsOld} before, ${tripsNew} now`);
 if (n.log.length || o.log.length) console.log('script console:', [...new Set(n.log.concat(o.log))].slice(0, 6));
 process.exit(fail ? 1 : 0);

@@ -60,8 +60,13 @@ function doPost(e) {
   var out;
   try {
     var req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (req.fn === 'askList' || req.fn === 'askSave') {   // Arianna's link: no passcode, but its own key and PIN (see askRequest_)
+      out = { ok: true, data: askRequest_(req) };
+      return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+    }
     checkPasscode_(req.key);
     if (req.fn === 'ping') out = { ok: true };
+    else if (req.fn === 'askPinReset') { props_().deleteProperty('ASK_PIN'); setSetting_('askPinSet', ''); out = { ok: true }; }
     else if (req.fn === 'getData') out = { ok: true, data: getData_() };
     else if (req.fn === 'apply') { apply_(req.ops); out = { ok: true }; }
     else if (req.fn === 'backup') out = { ok: true, data: backupNow() };
@@ -92,6 +97,85 @@ function checkPasscode_(key) {
   if (String(key || '') !== String(PASSCODE)) {
     cache.put('badTries', String(fails + 1), 900);
     throw new Error('PASSCODE: That passcode isn’t right.');
+  }
+}
+
+/* ---------------------------------------------------------------- Ask Arianna (Dec 14, 2026)
+ * Eric emails Arianna a link to ask.html (it carries this web app's link and a key). Her page lists the card charges that
+ * have no person yet and she types what each one was. Her words go in the Settings row askNotes ({chargeId: {text, at,
+ * cardId, amount, date}}); she never picks a label and nothing here changes a charge or any money math.
+ * The link works without the passcode, so it can only do this: list unlabeled charges (date, place, amount, card) and save
+ * her notes. The key and its last day are in the Settings row askLink ({token, until}), made by Eric's page; "Turn off"
+ * empties it. Her 4-digit PIN is set by her the first time and kept only as a salted hash in Script Properties (ASK_PIN);
+ * 5 wrong PINs in 15 minutes lock the link for 15 minutes. Eric's page can forget the PIN (askPinReset, passcode needed).
+ */
+var ASK_NOTES_KEEP_DAYS = 90;
+function askToday_() { return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd'); }
+function askPinHash_(salt, pin) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, salt + '|' + pin)
+    .map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
+}
+function askJson_(id) { try { var v = JSON.parse(getSetting_(id) || '{}'); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } }
+function askRequest_(req) {
+  var link = askJson_('askLink'), key = String(req.ask || '');
+  if (!link.token || key.length < 20 || key !== String(link.token) || !link.until || askToday_() > String(link.until))
+    throw new Error('ASKOFF: This link isn’t working anymore. Ask Eric to send a new one.');
+  var cache = CacheService.getScriptCache(), fails = parseInt(cache.get('askBad') || '0', 10);
+  if (fails >= 5) throw new Error('ASKLOCKED: Too many wrong PINs. Wait 15 minutes and try again.');
+  var pin = String(req.pin || ''), saved = props_().getProperty('ASK_PIN');
+  if (!saved) {
+    if (!req.newPin || !/^\d{4}$/.test(pin)) throw new Error('ASKNEWPIN: Pick a 4-digit PIN. You’ll type it each time you open a link from Eric.');
+    var salt = Utilities.getUuid();
+    props_().setProperty('ASK_PIN', salt + ':' + askPinHash_(salt, pin));
+    setSetting_('askPinSet', askToday_());
+  } else {
+    var at = saved.indexOf(':');
+    if (!/^\d{4}$/.test(pin)) throw new Error('ASKPIN: Type your 4-digit PIN.');
+    if (askPinHash_(saved.slice(0, at), pin) !== saved.slice(at + 1)) {
+      cache.put('askBad', String(fails + 1), 900);
+      throw new Error('ASKPIN: That PIN isn’t right.' + (fails + 1 >= 3 ? ' ' + (5 - fails - 1) + ' tries left.' : ''));
+    }
+  }
+  if (req.fn === 'askSave') askSave_(req.answers);
+  return askList_(link.until);
+}
+/* Charges nobody is labeled yet, the same ones the Cards page says "need a person" (not on hold, not being returned),
+   pending ones included. */
+function askCharges_() {
+  var out = [];
+  readTable_('Charges').forEach(function (c) { if (!c.who && !c.hold && !c.ret) out.push({ id: c.id, cardId: c.cardId, date: c.date, item: c.item, amount: c.amount, pending: false }); });
+  readTable_('Pending').forEach(function (c) { if (!c.who && !c.hold) out.push({ id: c.id, cardId: c.cardId, date: c.date, item: c.item, amount: c.amount, pending: true }); });
+  return out;
+}
+function askList_(until) {
+  var names = {}, notes = askJson_('askNotes');
+  readTable_('Cards').forEach(function (c) { names[c.id] = c.name; });
+  var list = askCharges_().map(function (c) {
+    return { id: c.id, card: names[c.cardId] || '', date: c.date, item: c.item, amount: c.amount, pending: c.pending, note: notes[c.id] ? notes[c.id].text : '' };
+  }).sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || String(a.item).localeCompare(String(b.item)); });
+  return { charges: list, until: until };
+}
+/* Her answers: [{id, text}]. Only charges still waiting for a person; empty text takes her note off. */
+function askSave_(answers) {
+  if (!answers || !answers.length) return;
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var open = {}, notes = askJson_('askNotes'), now = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd'T'HH:mm");
+    askCharges_().forEach(function (c) { open[c.id] = c; });
+    answers.slice(0, 300).forEach(function (a) {
+      var c = a && open[String(a.id)]; if (!c) return;
+      var text = String(a.text || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+      if (!text) { delete notes[c.id]; return; }
+      if (notes[c.id] && notes[c.id].text === text) return;
+      notes[c.id] = { text: text, at: now, cardId: c.cardId, amount: c.amount, date: c.date };
+    });
+    var cut = Utilities.formatDate(new Date(Date.now() - ASK_NOTES_KEEP_DAYS * 864e5), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+    Object.keys(notes).forEach(function (k) { if (!notes[k] || String(notes[k].at || '') < cut) delete notes[k]; });
+    setSetting_('askNotes', JSON.stringify(notes));
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
   }
 }
 
