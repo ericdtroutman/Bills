@@ -148,12 +148,31 @@ function askCharges_() {
   return out;
 }
 function askList_(until) {
-  var names = {}, notes = askJson_('askNotes');
+  var names = {}, notes = askJson_('askNotes'), memos = askMemos_();
   readTable_('Cards').forEach(function (c) { names[c.id] = c.name; });
   var list = askCharges_().map(function (c) {
-    return { id: c.id, card: names[c.cardId] || '', date: c.date, item: c.item, amount: c.amount, pending: c.pending, note: notes[c.id] ? notes[c.id].text : '' };
+    return { id: c.id, card: names[c.cardId] || '', date: c.date, item: c.item, amount: c.amount, pending: c.pending, note: notes[c.id] ? notes[c.id].text : '',
+             memo: memos[c.id] || '' };
   }).sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || String(a.item).localeCompare(String(b.item)); });
   return { charges: list, until: until };
+}
+/* Eric's memos (Dec 21, 2026, Eric: "i need the memos i put in them to also transfer over so she can see them, her responses
+   should not overwrite the og memo"). Her page shows his memo above her box, read-only; she only ever writes askNotes, so his
+   memo is never changed. Same carry as memoMap() on the page: a memo kept under a pending id that has posted goes with the
+   posted charge on the same card for the same amount, within 10 days. */
+function askMemos_() {
+  var memos = askJson_('memos'), out = {}, here = {}, charges = readTable_('Charges');
+  charges.concat(readTable_('Pending')).forEach(function (c) { here[c.id] = true; });
+  Object.keys(memos).forEach(function (k) { if (here[k] && memos[k] && memos[k].text) out[k] = String(memos[k].text); });
+  Object.keys(memos).forEach(function (k) {
+    var n = memos[k]; if (here[k] || !n || !n.text || k.indexOf('pd|') !== 0) return;
+    var c = charges.filter(function (x) {
+      return !out[x.id] && x.cardId === n.cardId && Math.abs(+x.amount - +n.amount) < 0.005 &&
+        (!n.date || !x.date || Math.abs(new Date(x.date) - new Date(n.date)) <= 10 * 864e5);
+    }).sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); })[0];
+    if (c) out[c.id] = String(n.text);
+  });
+  return out;
 }
 /* Her answers: [{id, text}]. Only charges still waiting for a person; empty text takes her note off. */
 function askSave_(answers) {

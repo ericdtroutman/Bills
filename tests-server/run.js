@@ -167,6 +167,14 @@ n = n.fresh(); n.run('dailyBankSync'); ok('check still passes after the tidy', /
   setS('askNotes', JSON.stringify(Object.assign(JSON.parse(getS('askNotes')), { old_one: { text: 'x', at: day(120) + 'T10:00' } })));
   ask('askSave', { pin: '4821', answers: [{ id: 'ask_a', text: 'Matteo’s boots, size 2' }] });
   ok('notes older than 90 days are dropped', !JSON.parse(getS('askNotes')).old_one && /size 2/.test(JSON.parse(getS('askNotes')).ask_a.text));
+  addRows(n, 'Charges', [['ask_e', cardId, 'Amazon', 15, '', 954, day(2), '', false, '', '', '', '']]);
+  setS('memos', JSON.stringify({ ask_a: { text: 'Snow boots', cardId: cardId, amount: 42.5, date: day(2) }, 'pd|gone': { text: 'Book for Gio', cardId: cardId, amount: 15, date: day(3) } }));
+  const memosBefore = getS('memos');
+  r16 = ask('askSave', { pin: '4821', answers: [{ id: 'ask_a', text: 'Matteo’s boots, size 3' }] });
+  const ca = r16.data.charges.find(c => c.id === 'ask_a'), ce = r16.data.charges.find(c => c.id === 'ask_e');
+  ok('Eric’s memo comes with the charge, next to her note', ca.memo === 'Snow boots' && ca.note === 'Matteo’s boots, size 3', ca);
+  ok('…a pending memo carries to the posted charge', ce && ce.memo === 'Book for Gio', ce);
+  ok('…her answer never changes his memo', getS('memos') === memosBefore);
   n = n.fresh(); n.post('askPinReset'); ok('Eric can forget her PIN (passcode needed)', !n.props.ASK_PIN && getS('askPinSet') === '' && /^PASSCODE:/.test(n.post('askPinReset', { key: 'nope' }).error));
   ask('askList', { pin: '1111', newPin: true });
   ['0000', '0001', '0002', '0003', '0004'].forEach(p => ask('askList', { pin: p }));
