@@ -974,6 +974,41 @@ SCENARIOS.push({
         return [yes('Cover gone', A.xmasCovers().length === sc.n - 1), yes('Owed line kept', !!A.owedFind(sc.oid))]; } }
   ]
 });
+// Dec 21, 2026: memos on card charges ("amazon always comes through as just amazon"). No money moves.
+function typeMemo(id, text) {
+  tap('addmemo', id);
+  A.document.getElementById('app').innerHTML = A.viewCards(A.calc());
+  var el = A.document.querySelector('[data-t="Memo"][data-id="' + id + '"]');
+  el.value = text; el.dispatchEvent(new A.Event('change', { bubbles: true }));
+}
+SCENARIOS.push({
+  title: 'Memos on card charges',
+  about: 'An $42.17 Amazon charge is pending on Amex. Eric types a memo; it carries to the posted charge, shows in search, and changes no money.',
+  needs: 'memoMap',
+  data: (function () {
+    var d = startingData();
+    d.Pending = [{ id: 'pd|amex|t1', cardId: 'c_amex', item: 'AMAZON', amount: 42.17, who: '', date: '2026-12-19', bankId: 'amex|t1', hold: false }];
+    return d;
+  })(),
+  steps: [
+    { t: 'Memo on the pending charge', run: function () {
+        var c = A.calc(); SCENARIOS[SCENARIOS.length - 1].b = { eric: c.eric, arianna: c.arianna, left: c.jointLeft, owed: mm().owed };
+        typeMemo('pd|amex|t1', 'Kids’ snow boots'); },
+      check: function () { var t = A.document.createElement('div'); t.innerHTML = A.viewCards(A.calc());
+        return [says('Saved', 'Kids’ snow boots', A.setting('memos', '')), yes('Shows under the charge', !!t.querySelector('[data-t="Memo"][data-id="pd|amex|t1"]') && t.querySelector('[data-t="Memo"][data-id="pd|amex|t1"]').value === 'Kids’ snow boots')]; } },
+    { t: 'It posts (new id, same card and amount)', run: function () {
+        A.S.Pending = []; A.S.Charges.push({ id: 'bk_amz', cardId: 'c_amex', item: 'AMAZON', amount: 42.17, who: 'Eric', order: 40, date: '2026-12-21', bankId: 'amex|t1b', hold: false, settled: '' }); },
+      check: function () { var b = SCENARIOS[SCENARIOS.length - 1].b, c = A.calc(), M = A.memoMap();
+        A.query = 'snow'; var s = pageText('Search'); A.query = '';
+        return [says('Carried to the posted charge', 'Kids’ snow boots', (M.bk_amz || {}).text || ''), says('Search finds it by the memo', '1 match', s),
+          money('Eric owes $42.17 more (only the label changed it)', b.eric + 42.17, c.eric), money('Arianna the same', b.arianna, c.arianna)]; } },
+    { t: 'Editing it there moves it to the posted charge; clearing it removes it', run: function () {
+        typeMemo('bk_amz', 'Snow boots for Matteo'); SCENARIOS[SCENARIOS.length - 1].after = A.setting('memos', '');
+        var el = A.document.querySelector('[data-t="Memo"][data-id="bk_amz"]'); el.value = ''; el.dispatchEvent(new A.Event('change', { bubbles: true })); },
+      check: function () { var a = SCENARIOS[SCENARIOS.length - 1].after;
+        return [yes('Kept under the posted id only', a.indexOf('bk_amz') >= 0 && a.indexOf('pd|') < 0, a), yes('Empty memo removed', !A.setting('memos', '')), pagesDraw()]; } }
+  ]
+});
 function r2(n) { return Math.round(n * 100) / 100; }
 
 /* ---------------------------------------------------------------- run and show */

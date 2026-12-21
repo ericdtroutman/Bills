@@ -172,6 +172,10 @@
   .ret-line { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
   .ret-btn { border: 0; background: none; padding: 0; margin-left: 6px; color: var(--muted); font-size: 11px; font-weight: 600; }
   .ret-btn:hover { color: var(--info); text-decoration: underline; }
+  .memo-btn { border: 0; background: none; padding: 0; margin-left: 6px; color: var(--accent); font-size: 11px; font-weight: 600; }
+  .memo-btn:hover { text-decoration: underline; }
+  .cell.charge-memo { display: block; width: 100%; font-size: 12.5px; font-weight: 600; color: var(--accent); padding: 2px 6px; margin: 2px 0 4px; }
+  .memo-txt { color: var(--accent); font-weight: 600; }
   .rows.ret .ret-btn { color: var(--info); }
   .g-bill { grid-template-columns: 16px 28px 1fr 96px 96px 28px 64px 22px; }
   .row.g-bill, .hrow.g-bill { padding-left: 8px; }
@@ -1182,7 +1186,7 @@ function viewCards(m) {
       m.returning.length ? money(sum(m.returning, function (x) { return x.amount; })) + ' being returned, not counted' :
       (m.pend.n ? 'Includes ' + money(m.pend.all) + ' pending' : 'Every charge has a person')), warn: !!m.needN }) +
     '</div>';
-  var askN = askOpen().length, AN = askNotes();
+  var askN = askOpen().length, AN = askNotes(), MM = memoMap();
   h += '<div class="page-actions"><button class="btn small" data-act="ariannapdf" title="Opens a PDF of her charges and her half of Split, ready to print">Print Arianna’s summary (PDF)</button>' +
     '<button class="btn small" data-act="askarianna" title="Email Arianna a link where she types what the unlabeled charges were">Ask Arianna' + (askN ? ' (' + askN + ')' : '') + '</button></div>';
 
@@ -1257,7 +1261,7 @@ function viewCards(m) {
     pend.forEach(function (x) {
       h += '<div class="row g-charge' + (x.hold ? ' held' : '') + '" data-charge="' + esc(x.id) + '"><button class="holdbox' + (x.hold ? ' on' : '') + '" data-act="hold" data-t="Pending" data-id="' + esc(x.id) + '" title="' +
         (x.hold ? 'On hold. Click to count it again' : 'Put on hold (counts toward the next pay period)') + '"></button><div><div class="item" style="padding:7px 0">' + esc(x.item) + '<span class="pchip">pending</span>' + (x.hold ? ' <span class="hchip">on hold</span>' : '') + '</div>' +
-        (x.date ? '<div class="sub2">' + shortDate(x.date) + '</div>' : '') + askNoteLine(AN[x.id]) + '</div>' +
+        '<div class="sub2">' + (x.date ? shortDate(x.date) : '') + memoBtn(x.id, MM) + '</div>' + memoLine(x.id, MM) + askNoteLine(AN[x.id]) + '</div>' +
         '<div class="r num' + (x.amount < 0 ? ' neg-txt' : '') + '">' + money(x.amount) + '</div>' + whoSelect(x, 'Pending') +
         '<div style="text-align:right">' + (x.hold ? '' : '<button class="btn small" style="white-space:nowrap" data-act="pendpaid" data-id="' + esc(x.id) + '" title="Already paid with the last card payment">Paid</button>') + '</div></div>';
     });
@@ -1310,7 +1314,7 @@ function viewCards(m) {
       h += '<div class="row g-charge' + (x.hold ? ' held' : x.who ? '' : ' needs') + '" data-charge="' + x.id + '">' +
         '<button class="holdbox' + (x.hold ? ' on' : '') + '" data-act="hold" data-id="' + x.id + '" title="' + (x.hold ? 'On hold. Click to count it again' : 'Put on hold (not counted, stays when you clear the card)') + '"></button>' +
         '<div>' + textCell('Charges', x.id, 'item', x.item) +
-        (info ? '<div class="sub2">' + info + '</div>' : '') + askNoteLine(AN[x.id]) + '</div>' + amtCell('Charges', x.id, 'amount', x.amount) +
+        '<div class="sub2">' + info + memoBtn(x.id, MM) + '</div>' + memoLine(x.id, MM) + askNoteLine(AN[x.id]) + '</div>' + amtCell('Charges', x.id, 'amount', x.amount) +
         whoSelect(x) + '<button class="x" title="Delete" data-act="del" data-t="Charges" data-id="' + x.id + '">×</button></div>';
     });
     h += '</div>';
@@ -2009,10 +2013,12 @@ function viewChristmas() {
   return h;
 }
 
+var searchMemos = null;   // memos by charge id while search is drawn
 function matches(x, q) {
   var n = parseAmt(q);
   var text = q.toLowerCase();
   if (String(x.item || '').toLowerCase().indexOf(text) >= 0) return true;
+  if (searchMemos && x.id && searchMemos[x.id] && searchMemos[x.id].text.toLowerCase().indexOf(text) >= 0) return true;
   if (n !== null && /^[\s$\d.,-]+$/.test(q)) {
     if (Math.abs(Math.abs(+x.amount) - Math.abs(n)) < 0.005) return true;          // exact amount
     if (plain(x.amount).indexOf(String(q).replace(/[$,\s]/g, '')) === 0) return true;   // amount starts with what you typed
@@ -2030,7 +2036,8 @@ function cardTag(cardId) {
   return c ? '<span class="cardtag" style="--c:' + col(c.color) + '"><i></i>' + esc(c.name) + '</span>' : '<span class="cardtag" style="--c:#ADB5BD"><i></i>Deleted card</span>';
 }
 function viewSearch() {
-  var q = query.trim();
+  var q = query.trim(), MS = searchMemos = memoMap();
+  var memoSub = function (x) { return MS[x.id] ? '<div class="sub2 memo-txt">' + hl(MS[x.id].text, q) + '</div>' : ''; };
   var now = S.Charges.concat((S.Pending || []).map(function (p) { var c = clone(p); c.isPending = true; return c; }))
     .concat((S.JointCash || []).map(function (j) { var c = clone(j); c.cardId = 'cash'; c.who = 'Joint'; c.isCash = true; return c; }))
     .filter(function (x) { return matches(x, q); })
@@ -2045,7 +2052,7 @@ function viewSearch() {
     h += '<div class="hrow g-res"><div>Charge</div><div class="c-card2">Card</div><div class="c-who">Who</div><div class="r">Amount</div></div><div class="rows">';
     now.slice(0, 200).forEach(function (x) {
       h += '<div class="row g-res"' + (x.isCash ? ' data-act="nav" data-v="joint"' : ' data-act="goto" data-id="' + x.id + '" data-card="' + x.cardId + '"') + ' title="Open">' +
-        '<div><div>' + hl(x.item, q) + (x.isPending ? '<span class="pchip">pending</span>' : '') + (x.hold ? '<span class="hchip">on hold</span>' : '') + (x.ret ? '<span class="rchip">returning</span>' : '') + '</div><div class="sub2">' + (x.date ? shortDate(x.date) + ' · ' : '') + '<span class="c-card-m">' + (x.cardId === 'cash' ? 'Out of pocket' : (find('Cards', x.cardId) || { name: 'Deleted card' }).name.replace(/[<>&]/g, '')) + '</span></div></div>' +
+        '<div><div>' + hl(x.item, q) + (x.isPending ? '<span class="pchip">pending</span>' : '') + (x.hold ? '<span class="hchip">on hold</span>' : '') + (x.ret ? '<span class="rchip">returning</span>' : '') + '</div>' + memoSub(x) + '<div class="sub2">' + (x.date ? shortDate(x.date) + ' · ' : '') + '<span class="c-card-m">' + (x.cardId === 'cash' ? 'Out of pocket' : (find('Cards', x.cardId) || { name: 'Deleted card' }).name.replace(/[<>&]/g, '')) + '</span></div></div>' +
         '<div class="c-card2">' + cardTag(x.cardId) + '</div>' +
         '<div class="c-who">' + (x.who ? '<span style="color:' + whoColor(x.who) + ';font-weight:700;font-size:12.5px"' + (isCustom(x.who) ? ' title="' + esc(whoText(x)) + '"' : '') + '>' + esc(whoLabel(x.who)) + '</span>' : '<span class="badge warn">Who?</span>') + '</div>' +
         '<div class="r num' + (x.amount < 0 ? ' neg-txt' : '') + '">' + money(x.amount) + '</div></div>';
@@ -2080,7 +2087,7 @@ function viewSearch() {
   if (past.length) {
     h += '<div class="hrow g-res past"><div>Charge</div><div class="c-card2">Card</div><div class="c-who">Who</div><div class="r">Amount</div></div><div class="rows">';
     past.slice(0, 200).forEach(function (x) {
-      h += '<div class="row g-res past"><div><div>' + hl(x.item, q) + '</div><div class="sub2">' + (x.date ? shortDate(x.date) + ' · ' : '') +
+      h += '<div class="row g-res past"><div><div>' + hl(x.item, q) + '</div>' + memoSub(x) + '<div class="sub2">' + (x.date ? shortDate(x.date) + ' · ' : '') +
         'cleared ' + shortDate(x.clearedOn) + '</div></div><div class="c-card2">' + cardTag(x.cardId) + '</div>' +
         '<div class="c-who" style="font-size:12.5px;font-weight:700;color:' + (x.who ? whoColor(x.who) : 'var(--muted)') + '"' + (isCustom(x.who) ? ' title="' + esc(whoText(x)) + '"' : '') + '>' + esc(whoLabel(x.who) || '—') + '</div>' +
         '<div class="r num">' + money(x.amount) + '</div></div>';
@@ -3493,6 +3500,43 @@ function askOpen() {   // the same charges her page lists: no person, not on hol
     .concat((S.Pending || []).filter(function (c) { return !c.who && !c.hold; }));
 }
 /* chargeId -> her note. A note left on a pending charge follows it once it posts (same card, same amount, within 10 days). */
+/* ---- Memos on card charges (Dec 21, 2026, Eric: "in the credit cards i want to be able to put memos so i know what it is
+   amazon always comes through as just amazon"). + memo next to a charge's date (posted or pending) opens a box under it; the
+   memo shows there and in search, and search finds it. Kept in the memos setting {chargeId: {text, cardId, amount, date}}: no
+   Sheet column, no script change, no money math. A memo on a pending charge carries to the posted one the way Arianna's notes
+   do (same card and amount, within 10 days); editing it there moves it to the posted id. Clearing a card keeps the id
+   (History), so search still shows it. Dropped 400 days after the charge's date once it's off the cards. */
+var openMemo = {};
+function memoMap() {
+  var memos = jsonSetting('memos'), out = {}, here = {};
+  S.Charges.concat(S.Pending || []).forEach(function (c) { here[c.id] = true; });
+  Object.keys(memos).forEach(function (k) { var m = memos[k]; if (m && m.text && (here[k] || k.indexOf('pd|') !== 0)) out[k] = { text: m.text, key: k }; });
+  Object.keys(memos).forEach(function (k) {
+    var n = memos[k]; if (here[k] || !n || !n.text || k.indexOf('pd|') !== 0) return;
+    var c = S.Charges.filter(function (x) {
+      return !out[x.id] && x.cardId === n.cardId && Math.abs(+x.amount - +n.amount) < 0.005 &&
+        (!n.date || !x.date || Math.abs(new Date(x.date) - new Date(n.date)) <= 10 * 864e5);
+    }).sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); })[0];
+    if (c) out[c.id] = { text: n.text, key: k };
+  });
+  return out;
+}
+function saveMemo(id, text) {
+  var memos = jsonSetting('memos'), cur = memoMap()[id], here = {}, cut = addDays(today(), -400);
+  var c = find('Charges', id) || (S.Pending || []).filter(function (p) { return p.id === id; })[0];
+  if (cur && cur.key !== id) delete memos[cur.key];
+  text = String(text || '').trim().slice(0, 200);
+  if (text) memos[id] = { text: text, cardId: c ? c.cardId : '', amount: c ? +c.amount || 0 : 0, date: c ? c.date || '' : '' };
+  else delete memos[id];
+  S.Charges.concat(S.Pending || []).forEach(function (x) { here[x.id] = true; });
+  Object.keys(memos).forEach(function (k) { if (!here[k] && memos[k] && memos[k].date && memos[k].date < cut) delete memos[k]; });
+  setSetting('memos', Object.keys(memos).length ? JSON.stringify(memos) : '');
+}
+function memoBtn(id, M) { return M[id] || openMemo[id] ? '' : '<button class="memo-btn" data-act="addmemo" data-id="' + esc(id) + '" title="Add a memo so you know what it was">+ memo</button>'; }
+function memoLine(id, M) {
+  var m = M[id]; if (!m && !openMemo[id]) return '';
+  return '<input class="cell charge-memo" data-t="Memo" data-id="' + esc(id) + '" data-f="text" value="' + esc(m ? m.text : '') + '" placeholder="What was it? e.g. kids’ shoes" maxlength="200" autocomplete="off">';
+}
 function askNotes() {
   var notes = jsonSetting('askNotes'), out = {}, here = {};
   S.Charges.concat(S.Pending || []).forEach(function (c) { here[c.id] = true; });
@@ -3760,6 +3804,7 @@ document.addEventListener('click', function (e) {
   }
   else if (a === 'xlreset') { undoLabel = 'starting the extra check list over'; setSetting('extraList', ''); render();
     toast('Back to Food, Disney, Christmas and Extra from Monthly Bills <button class="toast-btn" data-act="undo">Undo</button>', 6000); }
+  else if (a === 'addmemo') { openMemo[id] = true; focusAfter = '[data-t="Memo"][data-id="' + String(id).replace(/["\\]/g, '\\$&') + '"]'; render(); }
   else if (a === 'xcover') coverBox(id);
   else if (a === 'xcmoved') {
     var xcl = xmasCovers(), xc = xcl.filter(function (c) { return c.id === id; })[0]; if (!xc) return;
@@ -3928,6 +3973,7 @@ document.addEventListener('change', function (e) {
     else { v = v.trim(); if (!v) { render(); return; } xr.name = v; }
     undoLabel = 'editing the extra check list'; saveExtraList(xl); setTimeout(render, 0); return;
   }
+  if (t === 'Memo') { undoLabel = 'editing a memo'; saveMemo(id, v); delete openMemo[id]; setTimeout(render, 0); return; }
   if (t === 'Owed' || t === 'OwedPay') {
     var ol2 = owedList(), orow = null, prow = null;
     ol2.forEach(function (o) { if (t === 'Owed' && o.id === id) orow = o; (o.pays || []).forEach(function (p) { if (t === 'OwedPay' && p.id === id) { orow = o; prow = p; } }); });
