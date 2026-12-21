@@ -886,6 +886,94 @@ SCENARIOS.push({
           says('Cards page offers to move it back', 'It can go back to Specialty Savings', pageText('Cards')), pagesDraw()]; } }
   ]
 });
+// Dec 21, 2026: covering a kid's Christmas extra with other money, and the Owed tab.
+function tap(act, id, v) {
+  A.document.body.insertAdjacentHTML('beforeend', '<button id="t_tap" data-act="' + act + '" data-id="' + (id || '') + '" data-v="' + (v || '') + '"></button>');
+  A.document.getElementById('t_tap').click(); A.document.getElementById('t_tap').remove();
+}
+function payBack(oid, amount, date) {
+  A.view = 'owed'; A.document.getElementById('app').innerHTML = A.viewOwed(A.calc());
+  var f = A.document.querySelector('form[data-form="owedpay"][data-owed="' + oid + '"]');
+  f.amount.value = String(amount); if (date) f.date.value = date;
+  f.dispatchEvent(new A.Event('submit', { cancelable: true, bubbles: true }));
+}
+SCENARIOS.push({
+  title: 'Covering a kid\'s Christmas extra, and the Owed tab',
+  about: 'Both kids have $700; Kids Christmas holds $1,400. Matteo\'s gifts on the cards come to $760, so he is $60 over. Eric covers the $60 from Ally savings and pays it back.',
+  needs: 'coverBox',
+  data: (function () {
+    var d = startingData();
+    d.People = [{ id: 'p_g', name: 'Giovanna', budget: 700, order: 1 }, { id: 'p_m', name: 'Matteo', budget: 700, order: 2 }];
+    d.Funds = [{ id: 'f_x', name: 'Kids Christmas', color: 'rose', order: 1 }, { id: 'f_d', name: 'Disney', color: 'blue', order: 2 }];
+    d.FundEntries = [{ id: 'fe_x', fundId: 'f_x', date: '', note: 'Both kids', amount: 1400, order: 1 }, { id: 'fe_d', fundId: 'f_d', date: '', note: 'Saved', amount: 500, order: 2 }];
+    return d;
+  })(),
+  steps: [
+    { t: 'Matteo\'s gifts on the cards come to $760', run: function () {
+        var c = A.calc(); SCENARIOS[SCENARIOS.length - 1].b = { eric: c.eric, arianna: c.arianna, left: c.jointLeft, owed: mm().owed };
+        A.S.Charges.push({ id: 'ch_m', cardId: 'c_amex', item: 'BIG TOY STORE', amount: 760, who: 'Custom|p_m=760', order: 30, date: A.today(), bankId: 'x30', hold: false, settled: '' });
+      }, check: function () { var x = xs(), t = pageText('Christmas');
+        return [money('To move from Specialty (all of it until it\'s covered)', 760, x.toMove), money('Nothing covered', 0, x.covered),
+          says('Christmas page says he\'s over', 'Matteo is $60.00 over', t), says('and offers to cover it', 'Cover the extra', t)]; } },
+    { t: 'Cover the extra: $60 from Ally savings, to pay back', run: function () {
+        A.coverBox('p_m'); var f = A.document.getElementById('mform');
+        SCENARIOS[SCENARIOS.length - 1].dflt = { amt: f.amount.value };
+        f.from.value = 'Ally savings'; f.from.onchange();
+        SCENARIOS[SCENARIOS.length - 1].dflt.owe = f.owe.checked;
+        f.onsubmit({ preventDefault: function () {} });
+      }, check: function () {
+        var sc = SCENARIOS[SCENARIOS.length - 1], b = sc.b, c = A.calc(), x = xs(), o = A.owedList(), t = pageText('Cards');
+        sc.oid = o[0] && o[0].id;
+        return [says('The box starts at the $60 over', '60.00', sc.dflt.amt), yes('Pay it back is ticked for a savings account', sc.dflt.owe),
+          money('Covered', 60, x.covered), money('Only the budgeted $700 comes from Specialty', 700, x.toMove),
+          says('Cards page: move $60 from Ally savings', 'Move $60.00 from Ally savings to the joint', t),
+          says('Cards page: move $700 from Specialty', 'Move $700.00 from Specialty Savings', t),
+          yes('One line on Owed: Me owes Ally savings', o.length === 1 && o[0].who === 'Me' && o[0].to === 'Ally savings', JSON.stringify(o)),
+          money('Owed: $60 left', 60, o[0] ? A.owedLeft(o[0]) : 0), money('You owe (tile)', 60, A.owedTotals(o).youOwe),
+          money('Eric\'s card share the same', b.owed, mm().owed), money('Arianna owes the same', b.arianna, c.arianna), money('Joint Left the same', b.left, c.jointLeft),
+          says('Christmas page: all covered', 'all covered with other money', pageText('Christmas'))]; } },
+    { t: 'Eric moves the $60 and the $700, taps Moved it on both', run: function () {
+        tap('xcmoved', A.xmasCovers()[0].id); tap('xmasmoved', '', '700');
+      }, check: function () { var x = xs(), t = pageText('Cards');
+        return [money('Nothing left to move', 0, x.toMove), money('Kids Christmas fund: $700 left', 700, x.inFund),
+          yes('No Christmas reminders on Cards', t.indexOf('to the joint for') < 0 && t.indexOf('from Specialty Savings') < 0, t.slice(0, 200))]; } },
+    { t: 'Pays back $25, then $35', run: function () { payBack(SCENARIOS[SCENARIOS.length - 1].oid, 25); },
+      check: function () { var o = A.owedFind(SCENARIOS[SCENARIOS.length - 1].oid);
+        return [money('$35 left', 35, A.owedLeft(o)), says('Owed page shows $35 left', '$35.00', pageText('Owed')), money('Ally isn\'t a fund: nothing logged in a fund', 1900, A.S.FundEntries.filter(function (e) { return !/^fm_/.test(e.id); }).reduce(function (m, e) { return m + e.amount; }, 0))]; } },
+    { t: '… and $35', run: function () { payBack(SCENARIOS[SCENARIOS.length - 1].oid, 35); },
+      check: function () { var T = A.owedTotals(A.owedList());
+        return [money('Nothing left', 0, A.owedLeft(A.owedFind(SCENARIOS[SCENARIOS.length - 1].oid))), money('You owe nothing', 0, T.youOwe), yes('It moved to Paid back', T.done.length === 1 && !T.open.length),
+          says('Owed page lists it under Paid back', 'Paid back (1)', pageText('Owed'))]; } },
+    { t: 'A $110 part of Matteo\'s toy is returned (now $650): the $60 isn\'t needed', run: function () {
+        A.find('Charges', 'ch_m').amount = 650; A.find('Charges', 'ch_m').who = 'Custom|p_m=650'; },
+      check: function () { var x = xs();
+        return [money('Cover counts $0 now', 0, x.covered), money('$50 more was moved than the gifts now need', -50, x.toMove),
+          says('Christmas page says the extra isn\'t needed', 'isn’t needed now', pageText('Christmas'))]; } },
+    { t: 'Giovanna goes $20 over; covered from the Disney fund, already in the joint', run: function () {
+        A.S.Charges.push({ id: 'ch_g', cardId: 'c_chase', item: 'BOOKS', amount: 720, who: 'Custom|p_g=720', order: 31, date: A.today(), bankId: 'x31', hold: false, settled: '' });
+        A.coverBox('p_g'); var f = A.document.getElementById('mform'); f.from.value = 'Disney fund'; f.from.onchange(); f.moved.checked = true;
+        f.onsubmit({ preventDefault: function () {} });
+      }, check: function () {
+        var x = xs(), d = A.S.Funds.filter(function (f) { return f.id === 'f_d'; })[0], o = A.owedList().filter(function (o) { return o.to === 'Disney fund'; })[0];
+        SCENARIOS[SCENARIOS.length - 1].gid = o && o.id;
+        return [money('Disney fund down $20', 480, A.fundBal(d)), money('Giovanna covered $20', 20, x.byPerson.p_g.used),
+          yes('No reminder for it (already in the joint)', pageText('Cards').indexOf('Disney fund to the joint') < 0), yes('On Owed, to the Disney fund', !!o)]; } },
+    { t: 'Paying the Disney fund back logs it in the fund', run: function () { payBack(SCENARIOS[SCENARIOS.length - 1].gid, 20); },
+      check: function () { var d = A.S.Funds.filter(function (f) { return f.id === 'f_d'; })[0];
+        return [money('Disney fund back to $500', 500, A.fundBal(d)), money('Giovanna\'s line paid', 0, A.owedLeft(A.owedFind(SCENARIOS[SCENARIOS.length - 1].gid)))]; } },
+    { t: 'Add the flight tickets by hand: $1,200 from Ally savings, $100 a paycheck', run: function () {
+        A.owedBox(); var f = A.document.getElementById('mform');
+        f.what.value = 'Flight tickets'; f.amount.value = '1,200'; f.to.value = 'Ally savings'; f.per.value = '100';
+        f.onsubmit({ preventDefault: function () {} });
+      }, check: function () { var o = A.owedList().filter(function (o) { return o.what === 'Flight tickets'; })[0], t = pageText('Owed');
+        return [money('$1,200 left', 1200, o ? A.owedLeft(o) : 0), yes('Me owes it', o && o.who === 'Me'), money('You owe', 1200, A.owedTotals(A.owedList()).youOwe),
+          says('Says about 12 paychecks', 'about 12 paychecks', t), pagesDraw()]; } },
+    { t: 'Removing a cover with paybacks keeps it on Owed; Undo puts the cover back', run: function () {
+        SCENARIOS[SCENARIOS.length - 1].n = A.xmasCovers().length; tap('xcdel', A.xmasCovers()[0].id); },
+      check: function () { var sc = SCENARIOS[SCENARIOS.length - 1];
+        return [yes('Cover gone', A.xmasCovers().length === sc.n - 1), yes('Owed line kept', !!A.owedFind(sc.oid))]; } }
+  ]
+});
 function r2(n) { return Math.round(n * 100) / 100; }
 
 /* ---------------------------------------------------------------- run and show */

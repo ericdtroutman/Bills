@@ -313,6 +313,8 @@
   .notice.nudge.xmas { background: #FFF0F0; color: #A61E1E; border-left-color: #F08C8C; }
   .xline { display: flex; justify-content: space-between; gap: 10px; padding: 9px 20px; border-top: 1px solid var(--line); font-size: 14px; }
   .xline .sub2 { margin-top: 2px; }
+  .xline > div:first-child { flex: 1; min-width: 0; }
+  .xline .x { align-self: center; }
   #toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%) translateY(20px); background: var(--ink);
     color: #fff; padding: 12px 16px; border-radius: 12px; font-weight: 500; opacity: 0; transition: .2s; z-index: 60; pointer-events: none;
     max-width: calc(100% - 32px); box-shadow: 0 12px 32px rgba(15,23,42,.28); display: flex; align-items: center; }
@@ -553,6 +555,7 @@
       <button data-act="nav" data-v="money">My Money</button>
       <button data-act="nav" data-v="extra">Extra check</button>
       <button data-act="nav" data-v="savings">Savings</button>
+      <button data-act="nav" data-v="owed">Owed</button>
       <!-- Long range is hidden for now (SHOW_LONG_RANGE below). Its code and saved numbers are kept. -->
       <button data-act="nav" data-v="christmas">Christmas</button>
       <button data-act="nav" data-v="bank">Bank Sync</button>
@@ -1889,11 +1892,59 @@ function xmasMoney() {
   var s = xmasSeason(), f = xmasFund(), lines = xmasLines();
   var spent = r2(sum(lines, function (l) { return l.amount; }));
   var moved = f ? r2(-sum(S.FundEntries.filter(function (e) { return e.fundId === f.id && /^fm_/.test(e.id) && (!e.date || (e.date >= s.from && e.date <= s.to)); }), function (e) { return e.amount; })) : 0;
-  return { fund: f, lines: lines, spent: spent, moved: moved, toMove: r2(spent - moved), inFund: f ? r2(fundBal(f)) : 0 };
+  var cv = xmasCoverUse(lines, s);
+  return { fund: f, lines: lines, spent: spent, moved: moved, covered: cv.used, covers: cv.list, byPerson: cv.by,
+           toMove: r2(spent - cv.used - moved), inFund: f ? r2(fundBal(f)) : 0 };
+}
+/* ---- Covering a kid's extra with other money (Dec 21, 2026, Eric: "when im over on the kids christmas gifts i can just
+   supplement that with other money either from savings or myself"). When a kid goes over budget, Cover the extra on the
+   Christmas page logs where the extra comes from: Eric, Arianna, a savings account, a Specialty fund or anything typed.
+   Kept in the xmasCover setting [{id, person, amount, from, fundId, date, moved, entryId, owedId}]. A cover counts only up to
+   what that kid is over (card gifts + typed gifts − budget, and never more than the kid's card gifts), so the Specialty reminder
+   asks only for the budgeted part; if a return brings the kid back under, the part not needed is shown, not counted. Each
+   cover not yet moved gets its own reminder (move it to the joint, then Moved it). From a Specialty fund, Moved it also logs
+   it out of that fund. "Pay it back" adds it to the Owed tab. */
+function xmasCovers() { try { var v = JSON.parse(setting('xmasCover', '') || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
+function saveXmasCovers(list) { setSetting('xmasCover', list.length ? JSON.stringify(list) : ''); }
+function xmasCoverUse(lines, s) {
+  var list = xmasCovers().filter(function (c) { return !c.date || (c.date >= s.from && c.date <= s.to); }), by = {}, used = 0;
+  (S.People || []).forEach(function (p) {
+    var card = r2(sum(lines.filter(function (l) { return l.person === p.id; }), function (l) { return l.amount; }));
+    var typed = sum((S.Gifts || []).filter(function (g) { return g.personId === p.id; }), function (g) { return +g.amount || 0; });
+    var over = r2(Math.max(0, card + typed - (+p.budget || 0)));
+    var cov = r2(sum(list.filter(function (c) { return c.person === p.id; }), function (c) { return +c.amount || 0; }));
+    var u = r2(Math.max(0, Math.min(cov, over, card)));
+    by[p.id] = { card: card, over: over, covered: cov, used: u, spare: r2(cov - u), uncovered: r2(over - u) };
+    used += u;
+  });
+  return { list: list, by: by, used: r2(used) };
+}
+/* where extra money can come from (Christmas covers) and who can owe whom (Owed tab) */
+function moneyPlaces(forOwed) {
+  var out = ['Me', 'Arianna'].concat(forOwed ? ['Us', 'Joint checking'] : []);
+  savingsAccts('mine').concat(savingsAccts('joint')).forEach(function (a) { if (!/specialty/i.test((a.nick || '') + ' ' + a.name)) out.push(acctLabel(a)); });
+  S.Funds.slice().sort(byOrder).forEach(function (f) { if (forOwed || !/christmas/i.test(f.name)) out.push(f.name + ' fund'); });
+  return out.filter(function (v, i) { return v && out.indexOf(v) === i; });
+}
+function placeFund(name) { return S.Funds.filter(function (f) { return f.name + ' fund' === name || f.name === name; })[0] || null; }
+function coverText(c) {
+  var who = personName(c.person), a = '<b>' + money(c.amount) + '</b>';
+  if (c.from === 'Me') return 'Send ' + a + ' from your checking to the joint for ' + esc(who) + '’s Christmas extra (it can go with your card share).';
+  if (c.from === 'Arianna') return 'Arianna sends ' + a + ' to the joint for ' + esc(who) + '’s Christmas extra.';
+  return 'Move ' + a + ' from ' + esc(c.from) + ' to the joint for ' + esc(who) + '’s Christmas extra.';
 }
 /* the reminder (Cards and Christmas pages): move what the kids' gifts on the cards cost from Specialty to the joint */
 function xmasNudge() {
-  var x = xmasMoney(); if (!x.fund || Math.abs(x.toMove) < 0.01) return '';
+  var x = xmasMoney(), h = '';
+  x.covers.forEach(function (c) {
+    if (c.moved || !(+c.amount > 0)) return;
+    h += '<div class="notice nudge xmas"><span>🎄 ' + coverText(c) + '</span><span><button class="btn small primary" data-act="xcmoved" data-id="' + esc(c.id) + '">' +
+      (c.from === 'Arianna' ? 'She sent it' : 'Moved it') + '</button></span></div>';
+  });
+  return h + xmasFundNudge(x);
+}
+function xmasFundNudge(x) {
+  if (!x.fund || Math.abs(x.toMove) < 0.01) return '';
   if (x.toMove < 0) return '<div class="notice nudge xmas"><span>🎄 ' + money(-x.toMove) + ' more was moved for Christmas than the kids’ gifts on the cards add up to now (a return?). It can go back to Specialty Savings.</span>' +
     '<span><button class="btn small" data-act="xmasmoved" data-v="' + x.toMove + '">Moved it back</button></span></div>';
   var can = r2(Math.min(x.toMove, Math.max(0, x.inFund))), nx = nextExtraPay();
@@ -1922,13 +1973,24 @@ function viewChristmas() {
     var gs = S.Gifts.filter(function (g) { return g.personId === p.id; }).sort(byOrder);
     var cl = onCards(p.id).sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
     var sp = sum(gs, function (g) { return g.amount; }) + sum(cl, function (l) { return l.amount; }), left = p.budget - sp;
+    var cv = X.byPerson[p.id] || {}, covs = X.covers.filter(function (c) { return c.person === p.id; });
     var pct = p.budget ? Math.min(100, Math.max(0, sp / p.budget * 100)) : (sp ? 100 : 0);
     h += '<section class="panel" style="--c:#E03131"><div class="phead"><div class="grow"><div class="eyebrow">Gifts for</div>' +
       textCell('People', p.id, 'name', p.name, '', 'title-in') +
       '<div class="mini"><div>Budget<b>' + '<span class="amt" style="justify-content:flex-start;display:inline-flex"><span>$</span><input class="cell num" style="width:70px;text-align:left;font-weight:700;padding:0 2px;margin:0" inputmode="decimal" data-t="People" data-id="' + p.id + '" data-f="budget" value="' + plain(p.budget) + '"></span></b></div>' +
-      '<div>Spent<b class="num">' + money(sp) + '</b></div><div>Left<b class="num' + (left < 0 ? ' neg-txt' : '') + '">' + money(left) + '</b></div></div>' +
+      '<div>Spent<b class="num">' + money(sp) + '</b></div><div>Left<b class="num' + (left < 0 ? ' neg-txt' : '') + '">' + money(left) + '</b></div>' +
+      (cv.covered ? '<div>Extra money<b class="num pos-txt">' + money(cv.covered) + '</b></div>' : '') + '</div>' +
       '<div class="bar' + (left < 0 ? ' over' : '') + '"><i style="width:' + pct + '%"></i></div></div></div>';
-    if (left < -0.004 && cl.length) h += '<div class="notice nudge" style="margin:8px 0 0">' + esc(p.name) + ' is ' + money(-left) + ' over. It still comes out of the Christmas money unless you change a charge to Custom… and give part to someone else.</div>';
+    if (left < -0.004 && cl.length && cv.uncovered >= 0.01) h += '<div class="notice nudge" style="margin:8px 0 0"><span>' + esc(p.name) + ' is ' + money(-left) + ' over' +
+      (cv.used ? ' (' + money(cv.uncovered) + ' not covered yet)' : '') + '. Until you cover it, the extra comes out of the Christmas money.</span>' +
+      '<span><button class="btn small primary" data-act="xcover" data-id="' + esc(p.id) + '">Cover the extra</button></span></div>';
+    else if (left < -0.004 && cl.length) h += '<p class="sub2" style="padding:8px 20px 0;margin:0">' + esc(p.name) + ' is ' + money(-left) + ' over, all covered with other money.</p>';
+    if (cv.spare >= 0.01) h += '<p class="sub2" style="padding:8px 20px 0;margin:0">' + money(cv.spare) + ' of the extra money isn’t needed now (a return?). Take it off with × if it isn’t coming.</p>';
+    h += covs.map(function (c) {
+      return '<div class="xline"><div>Extra from ' + esc(c.from) + '<div class="sub2">' + (c.date ? shortDate(c.date) + ' · ' : '') +
+        (c.moved ? (c.from === 'Arianna' ? 'sent ' : 'moved ') + shortDate(c.moved) : 'not moved yet') + (c.owedId && owedFind(c.owedId) ? ' · on Owed' : '') + '</div></div>' +
+        '<div class="num pos-txt">+ ' + money(c.amount) + '</div><button class="x" data-act="xcdel" data-id="' + esc(c.id) + '" title="Remove">×</button></div>';
+    }).join('');
     h += cl.map(function (l) {
       var k = cardsById[l.cardId];
       return '<div class="xline"><div>' + esc(l.item) + (l.how === 'pending' ? ' <span class="pchip">pending</span>' : '') +
@@ -3199,7 +3261,7 @@ function staleBanner() {
 
 function render() {
   var m = calc();
-  var views = { cards: viewCards, joint: viewJoint, bills: viewBills, money: viewMoney, extra: viewExtra, savings: viewSavings, christmas: viewChristmas, bank: viewBank, search: viewSearch };
+  var views = { cards: viewCards, joint: viewJoint, bills: viewBills, money: viewMoney, extra: viewExtra, savings: viewSavings, owed: viewOwed, christmas: viewChristmas, bank: viewBank, search: viewSearch };
   if (SHOW_LONG_RANGE) views.long = viewLong;
   if (!views[view]) view = 'cards';
   var banner = ''; try { banner = staleBanner(); } catch (e) { console.error(e); }
@@ -3225,7 +3287,7 @@ function focusKey(el) {
   if (d.ck) return '[data-ck=' + q(d.ck) + ']';
   var f = el.form; if (f && f.dataset && f.dataset.form && el.name) {
     var fd = f.dataset, sel = 'form[data-form=' + q(fd.form) + ']';
-    ['card', 'p', 'fund', 'person'].forEach(function (k) { if (fd[k]) sel += '[data-' + k + '=' + q(fd[k]) + ']'; });
+    ['card', 'p', 'fund', 'person', 'owed'].forEach(function (k) { if (fd[k]) sel += '[data-' + k + '=' + q(fd[k]) + ']'; });
     return sel + ' [name=' + q(el.name) + ']';
   }
   return '';
@@ -3298,6 +3360,125 @@ function customBox(table, id) {
     upsert(table, { id: id, who: who }); render();
   };
   show(); if (inputs[0]) inputs[0].focus();
+}
+/* Cover the extra (Christmas page, Dec 21, 2026): how much of a kid's overage comes from other money, and from where */
+function coverBox(pid) {
+  var p = find('People', pid); if (!p) return;
+  var cv = xmasMoney().byPerson[pid] || {}, need = r2(Math.max(0, cv.uncovered || 0));
+  var el = modal('<h3>Cover ' + esc(p.name) + '’s extra</h3><p style="margin-top:0">' + esc(p.name) + ' is ' + money(need) + ' over' + (cv.used ? ' after what’s already covered' : '') +
+    '. Where does the extra come from? The Christmas money then pays only up to the budget.</p>' +
+    '<form id="mform" class="addform"><label>Amount</label><input name="amount" inputmode="decimal" value="' + plain(need) + '" autocomplete="off">' +
+    '<label>From</label><select name="from">' + moneyPlaces(false).map(function (o) { return '<option>' + esc(o) + '</option>'; }).join('') + '<option value="__other">Something else…</option></select>' +
+    '<input name="other" placeholder="Where is it coming from?" autocomplete="off" style="display:none;margin-top:6px">' +
+    '<label class="chk"><input type="checkbox" name="owe"> Pay it back later (adds it to the Owed tab)</label>' +
+    '<label class="chk"><input type="checkbox" name="moved"> It’s already in the joint</label>' +
+    '<div class="mact"><button type="button" class="btn" data-m="no">Cancel</button><button class="btn primary">Save</button></div></form>');
+  var f = el.querySelector('#mform');
+  var pick = function () { var o = f.from.value === '__other'; f.other.style.display = o ? '' : 'none'; f.owe.checked = !o && f.from.value !== 'Me' && f.from.value !== 'Arianna'; if (o) f.other.focus(); };
+  f.from.onchange = pick; pick(); f.amount.focus();
+  el.onclick = function (e) { if (e.target.closest('[data-m="no"]') || e.target === el) closeModal(); };
+  f.onsubmit = function (e) {
+    e.preventDefault();
+    var a = parseAmt(f.amount.value); if (!a || a < 0) { f.amount.focus(); f.amount.style.borderColor = 'var(--bad)'; return; }
+    var from = f.from.value === '__other' ? f.other.value.trim() : f.from.value; if (!from) { f.other.focus(); f.other.style.borderColor = 'var(--bad)'; return; }
+    var fund = placeFund(from);
+    var c = { id: uid('xc'), person: pid, amount: a, from: from, fundId: fund ? fund.id : '', date: today(), moved: '', entryId: '', owedId: '' };
+    closeModal(); undoLabel = 'covering ' + p.name + '’s extra';
+    if (f.moved.checked) coverMoved(c);
+    if (f.owe.checked) {
+      var o = { id: uid('ow'), what: p.name + '’s Christmas extra', amount: a, who: !fund && /joint/i.test(from) ? 'Us' : 'Me', to: from, date: today(), per: 0, pays: [], cover: c.id };
+      saveOwed(owedList().concat([o])); c.owedId = o.id;
+    }
+    saveXmasCovers(xmasCovers().concat([c])); render();
+    toast(money(a) + ' of ' + esc(p.name) + '’s extra comes from ' + esc(from) + (c.owedId ? ', and it’s on Owed' : '') + '. <button class="toast-btn" data-act="undo">Undo</button>', 6000);
+  };
+}
+/* a cover's money reached the joint; from a Specialty fund, it's logged out of that fund too */
+function coverMoved(c) {
+  c.moved = today();
+  if (c.fundId && find('Funds', c.fundId)) {
+    c.entryId = uid('fc');
+    upsert('FundEntries', { id: c.entryId, fundId: c.fundId, date: today(), note: 'To the joint for ' + personName(c.person) + '’s Christmas extra', amount: -r2(+c.amount || 0), order: nextOrder(S.FundEntries) });
+  }
+}
+
+/* ======================================================================= Owed tab (Dec 21, 2026, Eric: "a tab where i can keep
+   track of money owed, like i paid off something with my own money, i used the savings to pay off the flight tickets and i will
+   pay it all back"). Each line: what it was for, who owes, who it's owed to, how much, and the paybacks logged against it.
+   Kept in the owed setting [{id, what, who, to, amount, date, per, pays: [{id, date, amount, note, fe}], cover}]; no Sheet
+   column, no script change. Left = amount − paybacks. A payback to a Specialty fund is also logged into that fund (fe = its
+   FundEntries id) so the Specialty check on Savings stays right. Per paycheck is only a plan (about when it's paid off).
+   Nothing here changes My Money: a payback from checking is answered there like any transfer (To savings, say). */
+function owedList() { try { var v = JSON.parse(setting('owed', '') || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
+function saveOwed(list) { setSetting('owed', list.length ? JSON.stringify(list) : ''); }
+function owedFind(id) { return owedList().filter(function (o) { return o.id === id; })[0] || null; }
+function owedPaid(o) { return r2(sum(o.pays || [], function (p) { return +p.amount || 0; })); }
+function owedLeft(o) { return r2((+o.amount || 0) - owedPaid(o)); }
+function owedTotals(list) {
+  var open = list.filter(function (o) { return owedLeft(o) >= 0.01; }), left = function (o) { return owedLeft(o); };
+  return { open: open, done: list.filter(function (o) { return owedLeft(o) < 0.01; }),
+           youOwe: r2(sum(open.filter(function (o) { return o.who === 'Me'; }), left)),
+           toYou: r2(sum(open.filter(function (o) { return o.to === 'Me'; }), left)), all: r2(sum(open, left)) };
+}
+function viewOwed() {
+  var list = owedList(), T = owedTotals(list);
+  var h = '<h1>Owed</h1><p class="sub">Money that has to go back: savings you borrowed from, or something paid with your own money. Log each payback until it’s even.</p>';
+  h += '<div class="tiles">' + tile('You owe', T.youOwe, { hero: true, hint: 'Lines where “Me” owes' }) + tile('Owed to you', T.toYou, { hint: 'Lines owed to “Me”' }) +
+    tile('Everything still owed', T.all, { hint: T.open.length + ' open' }) + '</div>';
+  h += '<div class="page-actions"><button class="btn primary" data-act="owadd">+ Add something owed</button></div>';
+  h += '<datalist id="owedParties">' + moneyPlaces(true).map(function (o) { return '<option value="' + esc(o) + '">'; }).join('') + '</datalist>';
+  if (!list.length) h += '<section class="panel"><div class="empty">Nothing owed yet. Add the flight tickets, or anything paid with money that has to go back.</div></section>';
+  if (T.open.length) h += '<div class="grid">' + T.open.map(owedPanel).join('') + '</div>';
+  if (T.done.length) h += '<details style="margin-top:16px"' + (owedShowDone ? ' open' : '') + ' id="owedDone"><summary class="ptitle" style="cursor:pointer">Paid back (' + T.done.length + ')</summary>' +
+    '<div class="grid" style="margin-top:12px">' + T.done.map(owedPanel).join('') + '</div></details>';
+  return h;
+}
+var owedShowDone = false;
+document.addEventListener('toggle', function (e) { if (e.target && e.target.id === 'owedDone') owedShowDone = e.target.open; }, true);
+function owedPanel(o) {
+  var amt = +o.amount || 0, paid = owedPaid(o), left = owedLeft(o), per = +o.per || 0;
+  var pays = (o.pays || []).slice().sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
+  var party = function (f, v) { return '<input class="cell" list="owedParties" style="width:auto;flex:1;min-width:0;font-weight:700" data-t="Owed" data-id="' + esc(o.id) + '" data-f="' + f + '" value="' + esc(v || '') + '" placeholder="Who?">'; };
+  var h = '<section class="panel" style="--c:' + (left < 0.01 ? '#2B8A3E' : o.who === 'Me' ? '#E8590C' : '#4C6EF5') + '"><div class="phead"><div class="grow"><div class="eyebrow">' +
+    (left < 0.01 ? 'Paid back' : 'Still owed') + (o.date ? ' · since ' + shortDate(o.date) : '') + '</div>' + textCell('Owed', o.id, 'what', o.what, 'What was it for?', 'title-in') + '</div>' +
+    '<div class="big num">' + money(left) + '</div></div>';
+  h += '<div style="display:flex;align-items:center;gap:8px;padding:0 20px 10px;font-size:13px;color:var(--muted)">' + party('who', o.who) + '<span>owes</span>' + party('to', o.to) + '</div>';
+  h += '<div class="goal"><label>Amount ' + amtCell('Owed', o.id, 'amount', amt) + '</label>' + (left >= 0.01 ? '<label>Per paycheck ' + amtCell('Owed', o.id, 'per', per) + '</label>' : '') + '</div>';
+  var n = per > 0 && left >= 0.01 ? Math.ceil(left / per) : 0, by = n ? paycheckAfter(n) : '';
+  h += '<div class="goalbar"><i style="width:' + (amt > 0 ? Math.max(0, Math.min(100, paid / amt * 100)).toFixed(1) : 0) + '%"></i></div><div class="goalnote">' +
+    (left < 0.01 ? 'All ' + money(amt) + ' paid back.' + (left <= -0.01 ? ' ' + money(-left) + ' more than owed.' : '') :
+      money(paid) + ' paid back of ' + money(amt) + (n ? ' · about ' + n + ' paycheck' + (n === 1 ? '' : 's') + (by ? ' (' + shortDate(by) + ')' : '') : ' · set a per-paycheck amount to see when')) + '</div>';
+  if (left >= 0.01) h += '<form class="addrow" data-form="owedpay" data-owed="' + esc(o.id) + '"><input class="f-date" type="date" name="date" value="' + today() + '">' +
+    '<input class="f-amt num" name="amount" placeholder="' + plain(per > 0 ? Math.min(per, left) : left) + '" inputmode="decimal" autocomplete="off">' +
+    '<input class="f-item" name="note" placeholder="Note (optional)" autocomplete="off"><button class="btn primary">+ Paid back</button></form>';
+  h += '<div class="rows">' + (pays.length ? pays.map(function (p) {
+    return '<div class="row g-entry"><input class="cell" type="date" data-t="OwedPay" data-id="' + esc(p.id) + '" data-f="date" value="' + esc(p.date || '') + '">' +
+      textCell('OwedPay', p.id, 'note', p.note || '', '—') + amtCell('OwedPay', p.id, 'amount', +p.amount || 0, 'pos') +
+      '<button class="x" data-act="owpdel" data-id="' + esc(p.id) + '" title="Remove">×</button></div>';
+  }).join('') : '<div class="empty">No paybacks yet.</div>') + '</div>';
+  return h + '<div class="pfoot"><span class="sub2">' + (o.cover ? 'From the Christmas page' : '') + '</span><button class="link danger" data-act="owdel" data-id="' + esc(o.id) + '">Delete</button></div></section>';
+}
+function owedBox() {
+  var el = modal('<h3>Add something owed</h3><p style="margin-top:0">Like the flight tickets paid from savings, or something you paid for with your own money.</p>' +
+    '<form id="mform" class="addform"><label>What was it for?</label><input name="what" placeholder="e.g. Flight tickets" autocomplete="off">' +
+    '<label>Amount</label><input name="amount" inputmode="decimal" placeholder="0.00" autocomplete="off">' +
+    '<label>Who owes it?</label><input name="who" list="owedParties2" value="Me" autocomplete="off">' +
+    '<label>Owed to</label><input name="to" list="owedParties2" placeholder="e.g. Ally Savings" autocomplete="off">' +
+    '<datalist id="owedParties2">' + moneyPlaces(true).map(function (o) { return '<option value="' + esc(o) + '">'; }).join('') + '</datalist>' +
+    '<label>Date</label><input name="date" type="date" value="' + today() + '">' +
+    '<label>Pay back per paycheck (optional)</label><input name="per" inputmode="decimal" placeholder="0.00" autocomplete="off">' +
+    '<div class="mact"><button type="button" class="btn" data-m="no">Cancel</button><button class="btn primary">Add</button></div></form>');
+  var f = el.querySelector('#mform'); f.what.focus();
+  el.onclick = function (e) { if (e.target.closest('[data-m="no"]') || e.target === el) closeModal(); };
+  f.onsubmit = function (e) {
+    e.preventDefault();
+    var bad = function (i) { i.focus(); i.style.borderColor = 'var(--bad)'; };
+    var what = f.what.value.trim(), a = parseAmt(f.amount.value), who = f.who.value.trim(), to = f.to.value.trim();
+    if (!what) return bad(f.what); if (!a || a < 0) return bad(f.amount); if (!who) return bad(f.who); if (!to) return bad(f.to);
+    closeModal(); undoLabel = 'adding “' + what + '” to Owed';
+    saveOwed(owedList().concat([{ id: uid('ow'), what: what, amount: a, who: who, to: to, date: f.date.value || today(), per: Math.max(0, parseAmt(f.per.value) || 0), pays: [], cover: '' }]));
+    render(); toast('Added “' + esc(what) + '”. <button class="toast-btn" data-act="undo">Undo</button>', 6000);
+  };
 }
 /* ---- Ask Arianna (Dec 14, 2026, Eric: "send to her and then on the sheet it says what she put it as and then i can categorize it").
    Ask Arianna on the Cards page writes an email (Eric's own mail app; the script sends nothing) with a link to ask.html.
@@ -3579,6 +3760,37 @@ document.addEventListener('click', function (e) {
   }
   else if (a === 'xlreset') { undoLabel = 'starting the extra check list over'; setSetting('extraList', ''); render();
     toast('Back to Food, Disney, Christmas and Extra from Monthly Bills <button class="toast-btn" data-act="undo">Undo</button>', 6000); }
+  else if (a === 'xcover') coverBox(id);
+  else if (a === 'xcmoved') {
+    var xcl = xmasCovers(), xc = xcl.filter(function (c) { return c.id === id; })[0]; if (!xc) return;
+    undoLabel = 'logging the extra Christmas money'; coverMoved(xc); saveXmasCovers(xcl); render();
+    toast('Logged ' + money(xc.amount) + ' from ' + esc(xc.from) + ' <button class="toast-btn" data-act="undo">Undo</button>', 6000); }
+  else if (a === 'xcdel') {
+    var xcl2 = xmasCovers(), xd = xcl2.filter(function (c) { return c.id === id; })[0]; if (!xd) return;
+    undoLabel = 'taking off the extra from ' + xd.from;
+    if (xd.entryId) removeRow('FundEntries', xd.entryId);
+    var xo = xd.owedId ? owedFind(xd.owedId) : null, keepO = xo && (xo.pays || []).length;
+    if (xo && !keepO) saveOwed(owedList().filter(function (o) { return o.id !== xo.id; }));
+    saveXmasCovers(xcl2.filter(function (c) { return c.id !== id; })); render();
+    toast('Took off ' + money(xd.amount) + ' from ' + esc(xd.from) + (keepO ? '. It stays on Owed (it has paybacks).' : '') + ' <button class="toast-btn" data-act="undo">Undo</button>', 6000); }
+  else if (a === 'owadd') owedBox();
+  else if (a === 'owdel') {
+    var od = owedFind(id); if (!od) return;
+    var goDel = function () {
+      undoLabel = 'deleting “' + od.what + '” from Owed';
+      (od.pays || []).forEach(function (p) { if (p.fe) removeRow('FundEntries', p.fe); });
+      saveOwed(owedList().filter(function (o) { return o.id !== id; }));
+      if (od.cover) { var cl3 = xmasCovers(); cl3.forEach(function (c) { if (c.id === od.cover) c.owedId = ''; }); saveXmasCovers(cl3); }
+      render(); toast('Deleted “' + esc(od.what) + '” <button class="toast-btn" data-act="undo">Undo</button>', 6000);
+    };
+    if ((od.pays || []).length) confirmBox('Delete “' + od.what + '”?', 'It has ' + od.pays.length + ' payback' + (od.pays.length === 1 ? '' : 's') + ' logged. They go too.', 'Delete', goDel); else goDel();
+  }
+  else if (a === 'owpdel') {
+    var ol = owedList(), oh = ol.filter(function (o) { return (o.pays || []).some(function (p) { return p.id === id; }); })[0]; if (!oh) return;
+    var pd = oh.pays.filter(function (p) { return p.id === id; })[0];
+    undoLabel = 'removing a payback'; if (pd.fe) removeRow('FundEntries', pd.fe);
+    oh.pays = oh.pays.filter(function (p) { return p.id !== id; }); saveOwed(ol); render();
+    toast('Removed the ' + money(pd.amount) + ' payback <button class="toast-btn" data-act="undo">Undo</button>', 6000); }
   else if (a === 'xmasmoved') {
     var xf = xmasFund(), xa = r2(+b.dataset.v || 0); if (!xf || !xa) return;
     undoLabel = 'logging the Christmas money move';
@@ -3716,6 +3928,16 @@ document.addEventListener('change', function (e) {
     else { v = v.trim(); if (!v) { render(); return; } xr.name = v; }
     undoLabel = 'editing the extra check list'; saveExtraList(xl); setTimeout(render, 0); return;
   }
+  if (t === 'Owed' || t === 'OwedPay') {
+    var ol2 = owedList(), orow = null, prow = null;
+    ol2.forEach(function (o) { if (t === 'Owed' && o.id === id) orow = o; (o.pays || []).forEach(function (p) { if (t === 'OwedPay' && p.id === id) { orow = o; prow = p; } }); });
+    var tgt = prow || orow; if (!tgt) { render(); return; }
+    if (f === 'amount' || f === 'per') { var on = parseAmt(v); if (on === null || on < 0) { render(); return; } tgt[f] = on; }
+    else if (f === 'date') tgt.date = v;
+    else { v = v.trim(); if (!v && f !== 'note') { render(); return; } tgt[f] = v; }
+    if (prow && prow.fe && find('FundEntries', prow.fe)) upsert('FundEntries', { id: prow.fe, amount: +prow.amount || 0, date: prow.date || today() });
+    undoLabel = 'editing Owed'; saveOwed(ol2); setTimeout(render, 0); return;
+  }
   if (f === 'who' && v === '__custom') { render(); customBox(t, id); return; }
   if (f === 'who' && v.indexOf('xmas:') === 0) {
     var xr = find(t, id), xo = {}; if (!xr) return;
@@ -3762,6 +3984,18 @@ document.addEventListener('submit', function (e) {
     var sp = savePaydays(form.querySelector('[name="days"]').value);
     if (sp.error) { toast(sp.error); return; }
     render(); toast('Paydays saved <button class="toast-btn" data-act="undo">Undo</button>', 6000); return;
+  }
+  if (form.dataset.form === 'owedpay') {
+    var opl = owedList(), oo = opl.filter(function (o) { return o.id === form.dataset.owed; })[0]; if (!oo) return;
+    var oa = parseAmt(form.amount.value || form.amount.placeholder); if (!oa || oa < 0) return nudge(form);
+    var pay = { id: uid('op'), date: form.date.value || today(), amount: oa, note: form.note.value.trim(), fe: '' };
+    undoLabel = 'logging a payback on “' + oo.what + '”';
+    var tf = placeFund(oo.to);
+    if (tf) { pay.fe = uid('fo'); upsert('FundEntries', { id: pay.fe, fundId: tf.id, date: pay.date, note: 'Paid back: ' + oo.what, amount: oa, order: nextOrder(S.FundEntries) }); }
+    oo.pays = (oo.pays || []).concat([pay]); saveOwed(opl);
+    var ol3 = owedLeft(oo); render();
+    toast((ol3 < 0.01 ? '“' + esc(oo.what) + '” is all paid back.' : money(ol3) + ' left on “' + esc(oo.what) + '”.') + (tf ? ' Logged in ' + esc(tf.name) + ' too.' : '') + ' <button class="toast-btn" data-act="undo">Undo</button>', 6000);
+    return;
   }
   if (form.dataset.form === 'xladd') {
     var xi = form.querySelector('[name="item"]').value.trim(), xa = parseAmt(form.querySelector('[name="amount"]').value);
