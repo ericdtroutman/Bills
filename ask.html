@@ -52,6 +52,8 @@
   .amt { font-weight: 700; white-space: nowrap; }
   .amt.neg { color: var(--good); }
   .meta { font-size: 12.5px; color: var(--muted); margin: 2px 0 10px; }
+  .memo { font-size: 13.5px; color: var(--accent-ink); background: var(--accent-soft); border-radius: var(--radius-s); padding: 7px 10px; margin: -4px 0 10px; overflow-wrap: anywhere; }
+  .memo b { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; margin-right: 6px; }
   .chip { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: #E9EDF3; color: var(--muted); margin-left: 4px; }
   .ch input { width: 100%; border: 1px solid var(--line); border-radius: var(--radius-s); padding: 10px 12px; outline: none; font-size: 16px; background: var(--soft); }
   .ch input:focus { background: #fff; }
@@ -130,12 +132,13 @@
       app.innerHTML = '<h1>What were these?</h1><div class="panel empty">Nothing to answer right now. Every charge has been sorted.</div>' + foot();
       return;
     }
-    app.innerHTML = '<h1>What were these?</h1><p class="lede">Type a few words about each one, like “Matteo’s boots” or “mine, gift for Mom.” Skip any you don’t know. Eric sorts out who pays.</p>' +
+    app.innerHTML = '<h1>What were these?</h1><p class="lede">Type a few words about each one, like “Matteo’s boots” or “mine, gift for Mom.” Skip any you don’t know. Eric sorts out who pays.' + (list.some(function (c) { return c.memo; }) ? ' Where Eric left a note, what you type is added next to it.' : '') + '</p>' +
       '<div class="list">' + list.map(function (c) {
         return '<div class="ch' + (c.note ? ' done' : '') + '" data-id="' + esc(c.id) + '"><div class="top"><div class="item">' + esc(c.item || 'Charge') + '</div>' +
           '<div class="amt num' + (c.amount < 0 ? ' neg' : '') + '">' + money(c.amount) + '</div></div>' +
           '<div class="meta">' + esc(day(c.date, true)) + (c.card ? ' · ' + esc(c.card) : '') + (c.pending ? '<span class="chip">pending</span>' : '') + (c.amount < 0 ? '<span class="chip">refund</span>' : '') + '</div>' +
-          '<input data-id="' + esc(c.id) + '" maxlength="200" placeholder="What was it?" autocomplete="off" enterkeyhint="next" value="' + esc(c.note || '') + '"></div>';
+          (c.memo ? '<div class="memo"><b>Eric’s note</b>' + esc(c.memo) + '</div>' : '') +
+          '<input data-id="' + esc(c.id) + '" maxlength="200" placeholder="' + (c.memo ? 'Anything to add?' : 'What was it?') + '" autocomplete="off" enterkeyhint="next" value="' + esc(c.note || '') + '"></div>';
       }).join('') + '</div>' + foot();
     bar.hidden = false; updateBar();
   }
